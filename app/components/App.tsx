@@ -1068,12 +1068,27 @@ export default function App() {
         maxzoom: 13,
         attribution: 'Height data: Mapzen Terrain Tiles, EU-DEM and others',
       });
+      // Colour by height above the sea: flat land stays one colour, so the
+      // shading's noise on it does not read as hills. Lakes and sea draw over it.
       m.addLayer(
-        { id: 'height', type: 'hillshade', source: 'height', paint: { 'hillshade-exaggeration': 1, 'hillshade-shadow-color': '#3d4b3f', 'hillshade-highlight-color': '#ffffff', 'hillshade-accent-color': '#5a6b5c' } },
+        {
+          id: 'height-tint',
+          type: 'color-relief',
+          source: 'height',
+          paint: {
+            'color-relief-opacity': 0.55,
+            'color-relief-color': ['interpolate', ['linear'], ['elevation'], -1, 'rgba(207,227,196,0)', 1, '#cfe3c4', 40, '#dde8bd', 80, '#efe6b0', 130, '#e9cf94', 200, '#d9ad78', 300, '#c08a62', 500, '#a27458', 900, '#8d7f7a', 1300, '#f4f4f4'],
+          },
+        },
+        m.getLayer('water') ? 'water' : m.getLayer('boundary_3') ? 'boundary_3' : 'scenery',
+      );
+      m.addLayer(
+        { id: 'height', type: 'hillshade', source: 'height', paint: { 'hillshade-exaggeration': 0.45, 'hillshade-shadow-color': '#3d4b3f', 'hillshade-highlight-color': '#ffffff', 'hillshade-accent-color': '#5a6b5c' } },
         m.getLayer('tunnel_motorway_link_casing') ? 'tunnel_motorway_link_casing' : m.getLayer('boundary_3') ? 'boundary_3' : 'scenery',
       );
     } else if (!on && m.getSource('height')) {
       m.removeLayer('height');
+      m.removeLayer('height-tint');
       m.removeSource('height');
     }
   }, [mapKind, mapReady]);
