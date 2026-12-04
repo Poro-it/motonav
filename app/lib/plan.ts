@@ -5,7 +5,7 @@ import { TOTAL, type Gravel, type Weights } from './model';
 import { bearing, measure, pointAt, snap, viaThrough } from './nav';
 import { IRON_MAX, IRON_MAX_GAP_KM, IRON_MIN, IRON_OVER, ironPlan, ironRide, type IronPlan } from './ironbutt';
 import { fuelStations, planFuel, poisAlong, type FuelPlan, type Poi } from './pois';
-import { routeAtoB, routeOutbound, routeRoundTrip, routeTrack, routeVia, type LonLat, type RouteResult } from './routing';
+import { routeAtoB, routeLoopThrough, routeOutbound, routeRoundTrip, routeTrack, routeVia, type LonLat, type RouteResult } from './routing';
 
 // A stop the rider added to the route; `alongKm` is where the route reaches it.
 export type RouteStop = { name: string; kind: string; lon: number; lat: number; alongKm: number };
@@ -153,6 +153,12 @@ export async function planRoute(body: any): Promise<PlanOutcome> {
     .slice(0, MAX_STOPS)
     .map((s: any) => ({ name: text(s.name, 60), kind: text(s.kind, 20), lon: s.lon, lat: s.lat }));
   const userFills: LonLat[] = stops.filter((s) => s.kind === 'fuel').map((s) => [s.lon, s.lat]);
+  // Route points: places the rider wants the ride to pass, in this order.
+  // (`via` above is the finished line of an earlier plan, held in shape.)
+  const through: Omit<RouteStop, 'alongKm'>[] = (Array.isArray(body?.through) ? body.through : [])
+    .filter((s: any) => isPoint([s?.lon, s?.lat]))
+    .slice(0, MAX_STOPS)
+    .map((s: any) => ({ name: text(s.name, 60) || 'Route point', kind: 'place', lon: s.lon, lat: s.lat }));
 
   // The fuel station nearest to a place, as the crow flies, that the roads
   // really reach: where an Iron Butt ride gets its start or finish receipt.
@@ -400,6 +406,19 @@ export async function planRoute(body: any): Promise<PlanOutcome> {
       stops.push(...pick.turns);
       userFills.push(...pick.fills);
       route = pick.route;
+    } else if (through.length) {
+      const pts = through.map((s) => [s.lon, s.lat] as LonLat);
+      if (round) {
+        const hours = num(body.target?.hours, 0.5, 24);
+        const km = num(body.target?.km, 20, 2000);
+        const seed = Math.floor(num(body.seed, 0, 1e6) ?? 0);
+        route = await routeLoopThrough(body.start, pts, hours != null ? { hours } : km != null ? { km } : null, weights, gravel, seed);
+      } else {
+        if (!isPoint(body?.end)) return { error: 'Set a destination', status: 400 };
+        route = await routeVia([body.start, ...pts, body.end], weights, gravel, heading, pts);
+      }
+      if (!route) return { error: 'No route through these places on the loaded map', status: 404 };
+      stops.push(...through);
     } else if (round) {
       const hours = num(body.target?.hours, 0.5, 24);
       const km = num(body.target?.km, 20, 2000);

@@ -15,8 +15,16 @@ motorcycles:
     1 = no number     2 = one or two digits     3 = three digits
     4 = four digits   5 = five or more digits
 
-Usage: tag_road_numbers.py in.osm.pbf out.osm.pbf
+Countries write road numbers differently, so the same five codes are a rank
+(1 no number, 2 highway, 3 regional, 4 and 5 the small roads worth riding) and
+each country has its own rule for reaching it: see `rank`.
+
+Usage: tag_road_numbers.py in.osm.pbf out.osm.pbf [country]
+
+The country defaults to the first word of the input file's name
+(latvia.osm.pbf -> latvia).
 """
+import os
 import re
 import sys
 
@@ -43,10 +51,66 @@ def digit_code(ref):
     return {1: 2, 2: 2, 3: 3, 4: 4}.get(min(sizes), 5)
 
 
+PART = re.compile(r'^\s*([^\W\d_]*)\s*0*(\d+)')
+# Countries where a connecting road without a number is still a public road
+# worth using. (In Finland and Estonia it ranks last: the rider's own rule.)
+UNNUMBERED_REGIONAL = {'latvia', 'lithuania', 'sweden', 'norway', 'denmark'}
+CONNECTING = {'secondary', 'tertiary'}
+
+
+def _parts(ref):
+    """'E 18;AB 814' -> [('E', 18), ('AB', 814)]; parts without a number are dropped."""
+    out = []
+    for part in (ref or '').split(';'):
+        m = PART.match(part)
+        if m:
+            out.append((m.group(1).upper(), int(m.group(2))))
+    return out
+
+
+def _latvia(letters, n):
+    # A1-A15 main roads, P1-P136 regional, V1-V1489 local; C is a municipal road
+    return {'A': 2, 'P': 3, 'V': 4, 'C': 4}.get(letters, 4 if n >= 1000 else 3)
+
+
+def _sweden(letters, n):
+    # European roads have one or two digits. A letter (or two) before a longer
+    # number is the county: 'E 990' is road 990 of Östergötland, a small road.
+    if letters == 'E' and n < 100:
+        return 2
+    if letters:
+        return 4
+    return 2 if n < 100 else 3 if n < 500 else 4
+
+
+BY_COUNTRY = {'latvia': _latvia, 'sweden': _sweden}
+
+
+def rank(ref, highway, country):
+    """The rank code of a road piece: 1 no number, 2 highway, 3 regional, 4-5 the roads to ride."""
+    rule = BY_COUNTRY.get(country)
+    if rule:
+        codes = [rule(letters, n) for letters, n in _parts(ref)]
+        code = min(codes) if codes else 1  # as major as its most major number
+    else:
+        code = digit_code(ref)
+        # A road whose only number is a European one is a highway, not a lane.
+        if code == 1 and any(letters == 'E' for letters, _ in _parts(ref)):
+            code = 2
+    if code == 1 and highway in CONNECTING and country in UNNUMBERED_REGIONAL:
+        code = 3
+    return code
+
+
+def country_of(path):
+    return re.split(r'[-.]', os.path.basename(path))[0].lower()
+
+
 class Tagger(osmium.SimpleHandler):
-    def __init__(self, writer):
+    def __init__(self, writer, country=''):
         super().__init__()
         self.writer = writer
+        self.country = country
         self.counts = {}
 
     def node(self, n):
@@ -59,22 +123,23 @@ class Tagger(osmium.SimpleHandler):
         if 'highway' not in w.tags:
             self.writer.add_way(w)
             return
-        code = digit_code(w.tags.get('ref'))
+        code = rank(w.tags.get('ref'), w.tags['highway'], self.country)
         self.counts[code] = self.counts.get(code, 0) + 1
         tags = {t.k: t.v for t in w.tags}
         tags['maxlength'] = str(code)
         self.writer.add_way(w.replace(tags=tags))
 
 
-def main(src, dst):
+def main(src, dst, country=None):
     writer = osmium.SimpleWriter(dst, overwrite=True)
-    tagger = Tagger(writer)
+    tagger = Tagger(writer, country or country_of(src))
     tagger.apply_file(src)
     writer.close()
-    names = {1: 'no number', 2: '1-2 digits', 3: '3 digits', 4: '4 digits', 5: '5+ digits'}
+    names = {1: 'no number', 2: 'highway', 3: 'regional', 4: 'good', 5: 'good (5+)'}
+    print(f'rule: {tagger.country}')
     for code in sorted(tagger.counts):
         print(f'{names[code]:>11}: {tagger.counts[code]:>9} road pieces')
 
 
 if __name__ == '__main__':
-    main(sys.argv[1], sys.argv[2])
+    main(*sys.argv[1:4])

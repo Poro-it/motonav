@@ -1,5 +1,5 @@
 import { buildCustomModel, type Gravel, type Weights } from './model';
-import { nearestGoodRoad } from './goodRoads';
+import { nearestGoodRoad, scenicRoadNear } from './goodRoads';
 
 // One routing engine per loaded region, until the regions are merged into one
 // map. The Gulf of Finland keeps the two apart, so a latitude line is enough.
@@ -383,13 +383,19 @@ export async function routeRoundTrip(
   const loop = async (radiusKm: number, heading: number, clockwise: boolean) => {
     const centre = offset(start, radiusKm, heading);
     const turn = clockwise ? 90 : -90;
-    // Each turning point moves to the nearest four-digit-plus road, when one
-    // is close enough not to bend the loop out of shape. Only when the rider
-    // asked for curvy roads at all.
+    // Each turning point moves to a road worth riding, when one is close
+    // enough not to bend the loop out of shape: the most scenic small road
+    // nearby when the rider asked mostly for scenery (that is what takes a
+    // loop out to the coast), else the nearest road ranked good by its
+    // number, when curvy roads were asked for at all.
     const reach = Math.min(radiusKm * 0.5, 20);
     const via = [1, 2, 3].map((i) => {
       const p = offset(centre, radiusKm, heading + 180 + turn * i);
-      return (w.curvy >= 200 && nearestGoodRoad(p, reach, !!gravel)) || p;
+      return (
+        (w.scenery >= 200 && w.scenery >= w.curvy && scenicRoadNear(p, reach, !!gravel)) ||
+        (w.curvy >= 200 && nearestGoodRoad(p, reach, !!gravel)) ||
+        p
+      );
     });
     let found: { route: RouteResult; snapped: LonLat[] } | null = null;
     for (let attempt = 0; attempt < 4 && !found; attempt++) {
@@ -478,6 +484,73 @@ export async function routeRoundTrip(
     if (distinct.length === 3) break;
   }
   return distinct[seed % distinct.length].r;
+}
+
+// A loop from `start` through the places the rider chose, in order, and home.
+// Sent straight from place to place, the way home is often the way out, and
+// a town at the end of a peninsula is left by the road it was reached on. So
+// a leg can be bowed out to either side, by four sizes, through one shaping
+// point: first the leg home, then, while road is still ridden twice, up to
+// two legs before it. The loop that repeats the least road and best fits the
+// target wins; without a target, the shortest of those that repeat little.
+export async function routeLoopThrough(
+  start: LonLat,
+  places: LonLat[],
+  target: Target | null,
+  w: Weights,
+  gravel: Gravel,
+  seed: number,
+): Promise<RouteResult | null> {
+  const ends = [start, ...places, start];
+  // shapes[j] is the shaping point on the leg from ends[j] to ends[j + 1]
+  const line = (shapes: (LonLat | null)[]) => ends.flatMap((p, j) => (shapes[j] ? [p, shapes[j]!] : [p]));
+  const none: (LonLat | null)[] = ends.map(() => null);
+  const direct = await routeVia(line(none), w, gravel, undefined, places);
+  if (!direct) return null;
+
+  const byTime = target?.hours != null;
+  const goal = target ? (byTime ? target.hours! : target.km!) : 0;
+  const score = (r: RouteResult) =>
+    (4 * r.repeatedKm) / Math.max(1, r.km) +
+    (target ? Math.abs((byTime ? r.hours : r.km) - goal) / goal : (0.5 * (r.km - direct.km)) / Math.max(1, direct.km));
+  const tooMuch = (r: RouteResult) => r.repeatedKm > Math.max(3, 0.02 * r.km);
+
+  let best = { r: direct, shapes: none };
+  const pool: RouteResult[] = [direct];
+  const lastLeg = ends.length - 2;
+  for (let leg = lastLeg; leg >= 1 && leg > lastLeg - 3; leg--) {
+    if (leg !== lastLeg && !tooMuch(best.r)) break;
+    const [a, b] = [ends[leg], ends[leg + 1]];
+    const legKm = haversineKm(a, b);
+    if (legKm < 3) continue;
+    const mid: LonLat = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const along = (Math.atan2((b[0] - a[0]) * Math.cos((mid[1] * Math.PI) / 180), b[1] - a[1]) * 180) / Math.PI;
+    const held = best.shapes;
+    const tried = await Promise.all(
+      [1, -1].flatMap((side) =>
+        [0.2, 0.4, 0.65, 1].map(async (f) => {
+          const p = offset(mid, legKm * f, along + 90 * side);
+          const shapes = held.slice();
+          shapes[leg] = (w.curvy >= 200 && nearestGoodRoad(p, Math.min(legKm * 0.15, 20), !!gravel)) || p;
+          const r = await routeVia(line(shapes), w, gravel, undefined, places).catch(() => null);
+          return r && { r, shapes };
+        }),
+      ),
+    );
+    for (const c of tried) {
+      if (!c) continue;
+      pool.push(c.r);
+      if (score(c.r) < score(best.r)) best = c;
+    }
+  }
+  // "Another loop" steps through the three best that are different loops.
+  pool.sort((x, y) => score(x) - score(y));
+  const distinct: RouteResult[] = [];
+  for (const r of pool) {
+    if (!distinct.some((d) => Math.abs(d.km - r.km) < 1 && Math.abs(d.repeatedKm - r.repeatedKm) < 1)) distinct.push(r);
+    if (distinct.length === 3) break;
+  }
+  return distinct[seed % distinct.length];
 }
 
 // A route that follows a recorded or downloaded track (GPX). Points are taken

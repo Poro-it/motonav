@@ -333,6 +333,14 @@ export default function App() {
   const [tapped, setTapped] = useState<LonLat | null>(null);
   const [query, setQuery] = useState('');
   const places = usePlaceSearch(query, start);
+  // Route points: places the ride must pass, in this order.
+  const [points, setPoints] = useState<Place[]>([]);
+  const [pointQuery, setPointQuery] = useState('');
+  const pointPlaces = usePlaceSearch(pointQuery, start);
+  const addPoint = (p: Place) => {
+    setPoints((list) => (list.length >= 10 || list.some((x) => x.point[0] === p.point[0] && x.point[1] === p.point[1]) ? list : [...list, p]));
+    setPointQuery('');
+  };
   const [testStart, setTestStart] = useState<Place | null>(readTestStart);
   const testStartRef = useRef(testStart);
   const [editStart, setEditStart] = useState(false);
@@ -552,6 +560,19 @@ export default function App() {
     });
     map.current = m;
     m.on('load', () => {
+      // The base style draws islands, hamlets and villages at 9 to 12 px and
+      // stops growing them at zoom 11 or 12: too small on a phone on the bike.
+      const grow: Record<string, maplibregl.ExpressionSpecification> = {
+        label_other: ['interpolate', ['linear'], ['zoom'], 8, 12, 12, 14, 16, 17],
+        label_village: ['interpolate', ['linear'], ['zoom'], 7, 12, 11, 14, 16, 18],
+        label_town: ['interpolate', ['linear'], ['zoom'], 7, 13, 11, 16, 16, 20],
+        water_name_point_label: ['interpolate', ['linear'], ['zoom'], 0, 11, 8, 14, 14, 17],
+      };
+      for (const [id, size] of Object.entries(grow)) {
+        if (!m.getLayer(id)) continue;
+        m.setLayoutProperty(id, 'text-size', size);
+        m.setPaintProperty(id, 'text-halo-width', 1.6);
+      }
       // Sky above the horizon, and haze over the far distance, for the low ride views.
       m.setSky({
         'sky-color': '#8ec5f0',
@@ -721,7 +742,8 @@ export default function App() {
   // --- route calculation, on every change ---
   useEffect(() => {
     if (!start) return;
-    if (JSON.stringify([mode, start, end?.point ?? null, weights, gravel, targetBy, hours, km, seed, iron, ironStation, ironShape]) === pinnedKey.current)
+    // (a saved route has no route points, so its key stays as it was written)
+    if (!points.length && JSON.stringify([mode, start, end?.point ?? null, weights, gravel, targetBy, hours, km, seed, iron, ironStation, ironShape]) === pinnedKey.current)
       return;
     if (mode === 'ab' && !end) {
       setRoute(null);
@@ -747,6 +769,7 @@ export default function App() {
             seed,
             bike: { rangeKm: bike.rangeKm, fastRangeKm: bike.fastRangeKm, reservePct: bike.reservePct, brands },
             ...(iron ? { ironbutt: iron, ironStation, ironShape } : {}),
+            ...(!iron && points.length ? { through: points.map((p) => ({ name: p.name, lon: p.point[0], lat: p.point[1] })) } : {}),
           }),
         });
         const data = await res.json();
@@ -758,7 +781,15 @@ export default function App() {
           baseRoute.current = data;
           setAdded([]);
           setRoute(data);
-          setMessage('');
+          // A loop through chosen places is as long as they make it.
+          const want = targetBy === 'hours' ? hours : km;
+          const got = targetBy === 'hours' ? data.hours : data.km;
+          const text = (v: number) => (targetBy === 'hours' ? fmtTime(v) : `${Math.round(v)} km`);
+          setMessage(
+            mode === 'round' && !iron && points.length && Math.abs(got - want) / want > 0.2
+              ? `Through ${points.length === 1 ? points[0].name : 'these places'} the ride is ${text(got)}, not ${text(want)}.`
+              : '',
+          );
         }
       } catch (e) {
         if ((e as Error).name !== 'AbortError' && no === requestNo.current) {
@@ -773,7 +804,7 @@ export default function App() {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [mode, start, end, weights, gravel, rough, targetBy, hours, km, seed, bike.rangeKm, bike.fastRangeKm, bike.reservePct, brands, iron, ironStation, ironShape]);
+  }, [mode, start, end, points, weights, gravel, rough, targetBy, hours, km, seed, bike.rangeKm, bike.fastRangeKm, bike.reservePct, brands, iron, ironStation, ironShape]);
 
   // --- draw the route ---
   useEffect(() => {
@@ -845,7 +876,9 @@ export default function App() {
       return;
     }
     const along = measure(base.coords);
-    const pass = list
+    // the route points stay stops of the route, beside what is added now
+    const fixed: Added[] = iron ? [] : points.map((p) => ({ name: p.name, kind: 'place', lon: p.point[0], lat: p.point[1] }));
+    const pass = [...fixed, ...list]
       .map((s) => {
         const hit = snap(base.coords, along, [s.lon, s.lat], 0, Infinity);
         return { s, point: [s.lon, s.lat] as LonLat, km: hit?.alongKm ?? 0, offKm: (hit?.offM ?? 0) / 1000 };
@@ -873,7 +906,7 @@ export default function App() {
       if (no !== requestNo.current) return;
       if (!res.ok) setMessage(data.error ?? 'Could not route through that stop');
       else {
-        setAdded(pass.map((x) => x.s));
+        setAdded(pass.map((x) => x.s).filter((x) => x.kind !== 'place'));
         setRoute(data);
         setMessage('');
       }
@@ -1331,6 +1364,7 @@ export default function App() {
     setStartIsGps(false);
     setStartIsDefault(false);
     setEnd(c.end);
+    setPoints([]);
     setWeights(c.weights);
     setGravel(c.gravel);
     setTargetBy(c.targetBy);
@@ -1402,6 +1436,7 @@ export default function App() {
       setStartIsGps(false);
       setStartIsDefault(false);
       setEnd(endPlace);
+      setPoints([]);
       baseRoute.current = data;
       setAdded([]);
       setRoute(data);
@@ -1450,6 +1485,7 @@ export default function App() {
     setStartIsGps(false);
     setStartIsDefault(false);
     setEnd(r.end);
+    setPoints([]);
     setWeights(r.weights);
     setGravel(r.gravel);
     setTargetBy(r.targetBy);
@@ -1821,6 +1857,16 @@ export default function App() {
           >
             Ride to here
           </button>
+          {!iron && (
+            <button
+              onClick={() => {
+                addPoint({ name: 'Point on map', detail: '', point: tapped });
+                setTapped(null);
+              }}
+            >
+              Pass through here
+            </button>
+          )}
           <button
             className="ghost"
             onClick={() => {
@@ -2158,6 +2204,42 @@ export default function App() {
                     {places.map((p, i) => (
                       <li key={i}>
                         <button onClick={() => pickDestination(p)}>
+                          <b>{p.name}</b>
+                          <span>{p.detail}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {!iron && (
+              <div className="search points">
+                {points.length > 0 && (
+                  <ol>
+                    {points.map((p, i) => (
+                      <li key={`${p.point[0]},${p.point[1]}`}>
+                        <span>{p.name}</span>
+                        <button className="link" aria-label={`Remove ${p.name}`} onClick={() => setPoints(points.filter((_, n) => n !== i))}>
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                <input
+                  type="search"
+                  aria-label="Add a place to pass through"
+                  placeholder={points.length ? 'Add another place to pass' : 'Pass through a place (optional)'}
+                  value={pointQuery}
+                  onChange={(e) => setPointQuery(e.target.value)}
+                />
+                {pointPlaces.length > 0 && (
+                  <ul>
+                    {pointPlaces.map((p, i) => (
+                      <li key={i}>
+                        <button onClick={() => addPoint(p)}>
                           <b>{p.name}</b>
                           <span>{p.detail}</span>
                         </button>

@@ -6,7 +6,10 @@ What counts, per road piece (shares are of the piece's points):
 
     + water     how much water lies within about 500 m: a road along a big
                 lake or the sea counts in full, one crossing a small river
-                or passing a pond counts for a little
+                or passing a pond counts for a little. The sea has no area
+                in the map data, only its shore line, so the shore is
+                widened into a band about 500 m across and that counts as
+                the water.
     + forest    inside woodland
     + open      farmland, meadow, heath
     + view      a viewpoint within about 1 km
@@ -23,7 +26,9 @@ the engine already reads and that means nothing for motorcycles: `maxheight`
 and 5.0 = score 10.
 
 The land is laid on a grid of about 100 m cells. Also writes the scored roads
-for the app's map layer, as one small file per map tile.
+for the app's map layer, as one small file per map tile, and one point on
+every small road scoring 7 or more (`scenic-roads-<country>.json` beside the
+layer folder's parent): loops turn at those when the rider asks for scenery.
 
 Usage: score_scenery.py in.osm.pbf out.osm.pbf layer_dir [original.osm.pbf]
 
@@ -45,7 +50,11 @@ from rasterio.transform import Affine
 
 DLAT = 0.001  # about 111 m
 DLON = 0.002  # about 111 m at 60 degrees north
-WATER, FOREST, OPEN, BUILT, HOUSING, VIEW = 1, 2, 4, 8, 16, 32
+WATER, FOREST, OPEN, BUILT, HOUSING, VIEW, SHORE = 1, 2, 4, 8, 16, 32, 64
+SHORE_BAND = 2  # cells either side of the sea shore that count as water
+SCENIC_MIN = 7.0  # score from which a small road is a loop turning point
+SCENIC_CLASS = {'secondary', 'tertiary', 'unclassified'}
+UNPAVED = {'gravel', 'fine_gravel', 'compacted', 'unpaved', 'dirt', 'ground', 'grass', 'sand', 'earth', 'mud', 'pebblestone'}
 WATER_RADIUS = 5  # cells: water is counted within about 500 m
 WATER_FULL = 0.25  # a quarter of that neighbourhood under water counts as full marks
 
@@ -189,10 +198,11 @@ class Land(osmium.SimpleHandler):
 
     def way(self, w):
         # Sea shore and rivers drawn as lines.
-        if w.tags.get('natural') == 'coastline' or w.tags.get('waterway') == 'river':
+        shore = w.tags.get('natural') == 'coastline'
+        if shore or w.tags.get('waterway') == 'river':
             pts = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
             if len(pts) > 1:
-                self.grid.mark_line(pts, WATER)
+                self.grid.mark_line(pts, SHORE if shore else WATER)
 
     def area(self, a):
         bit = land_bit(a.tags)
@@ -219,6 +229,7 @@ class Scorer(osmium.SimpleHandler):
         self.writer = writer
         self.hist = [0] * 21
         self.tiles = {}
+        self.scenic = []
 
     def node(self, n):
         self.writer.add_node(n)
@@ -262,6 +273,9 @@ class Scorer(osmium.SimpleHandler):
             key = (math.floor(pts[0][0] / TILE_LON), math.floor(pts[0][1] / TILE_LAT))
             flat = [round(v, 5) for p in pts for v in p]
             self.tiles.setdefault(key, []).append([score, cls, flat])
+        if score >= SCENIC_MIN and kind in SCENIC_CLASS and len(pts) > 2 and tags.get('access') not in ('private', 'no') and tags.get('motor_vehicle') not in ('private', 'no'):
+            lon, lat = pts[len(pts) // 2]
+            self.scenic.append([round(lon, 5), round(lat, 5), 1 if tags.get('surface') in UNPAVED else 0, score])
 
 
 def main(src, dst, layer_dir, box_from=None):
@@ -284,6 +298,7 @@ def main(src, dst, layer_dir, box_from=None):
         land.apply_file(src, locations=True, idx=idx)
         print(f'land: {land.areas} areas laid on the grid, {land.bad} skipped as broken, {time.time() - t0:.0f} s', flush=True)
 
+        grid.spread(SHORE, WATER, SHORE_BAND)
         grid.water_amount()
         grid.spread(VIEW, VIEW, 10)
         print(f'  some water near: {100 * np.count_nonzero(grid.water) / grid.a.size:5.1f} % of the grid, full marks {100 * np.count_nonzero(grid.water == 100) / grid.a.size:5.1f} %')
@@ -308,6 +323,11 @@ def main(src, dst, layer_dir, box_from=None):
         with open(os.path.join(layer_dir, f'{x}_{y}.json'), 'w') as f:
             json.dump(rows, f, separators=(',', ':'))
     print(f'{len(scorer.tiles)} layer tiles -> {layer_dir}')
+    layer_dir = os.path.normpath(layer_dir)
+    scenic = os.path.join(os.path.dirname(os.path.dirname(layer_dir)), f'scenic-roads-{os.path.basename(layer_dir)}.json')
+    with open(scenic, 'w') as f:
+        json.dump(scorer.scenic, f, separators=(',', ':'))
+    print(f'{len(scorer.scenic)} scenic turning points -> {scenic}')
 
 
 if __name__ == '__main__':
