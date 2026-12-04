@@ -44,6 +44,9 @@ export function SiteLinks() {
         <a href="/terms">Terms</a>
       </li>
       <li>
+        <a href="https://github.com/Poro-it/motonav">Source</a>
+      </li>
+      <li>
         <a href="mailto:info@motonav.app">info@motonav.app</a>
       </li>
     </ul>

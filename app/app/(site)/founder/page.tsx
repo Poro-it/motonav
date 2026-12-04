@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { SITE } from '@/lib/site';
 import { SiteFooter, SiteNav } from '../Chrome';
 
-const DESCRIPTION = 'MotoNav is built by Sami Porokka: a rider, a road captain, and the one who reads every bug and wish riders send.';
+const DESCRIPTION = 'MotoNav is built by Sami Porokka: a rider, a former road captain in Finland, and the one who reads every bug and wish riders send.';
 
 export const metadata: Metadata = {
   title: 'The founder',
@@ -38,7 +38,7 @@ const HELP: [string, string][] = [
   ['Free', 'Finland and Estonia cost nothing to ride.'],
   ['Cost', 'Larger maps and more data need a larger server, and that costs more. If donations come later, they go to keeping the service running.'],
   ['Feedback', 'Tell me what is wrong and what you wish for. The button in the app comes straight to me, and I build from that list.'],
-  ['Development', 'Riders who write code are welcome to help. The plan is to open the source on GitHub; until then, write to me.'],
+  ['Development', 'Riders who write code are welcome to help. The source is open on GitHub, at github.com/Poro-it/motonav, under the AGPL licence.'],
   ['Community', 'Let’s build a community of bikers. Riders bring riders, and sharing routes from rider to rider comes next.'],
 ];
 
@@ -63,7 +63,7 @@ export default function Founder() {
           <div className="container grid">
             <h1>Planned from the front of the group.</h1>
             <div className="hero__say">
-              <p className="lead">I am Sami Porokka. I ride, I lead rides as a road captain, and I built MotoNav to help other riders.</p>
+              <p className="lead">I am Sami Porokka. I ride, I was a road captain in Finland, and I built MotoNav to help other riders.</p>
               <div className="actions">
                 <a className="btn btn--primary" href="/app">
                   Sign in
