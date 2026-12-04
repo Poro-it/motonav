@@ -18,7 +18,10 @@ wsl.exe -e bash -c 'tar -C ~/moto-nav-data -cf - graphhopper-web-11.1.jar graph-
 echo "routing config..."
 tar -C "$HERE/routing" -cf - config.yml moto.json moto_rough.json | "${SSH[@]}" 'sudo tar -C /srv/motonav/routing -xf - --no-same-owner'
 echo "app data..."
-(cd "$HERE/app/data" && tar -cf - *) | "${SSH[@]}" 'sudo tar -C /srv/motonav/data -xf - --no-same-owner'
+# Only the countries that are live: files of a country still being built
+# (or not open to riders) stay on the PC.
+LIVE="estonia latvia lithuania finland"
+(cd "$HERE/app/data" && tar -cf - $(for c in $LIVE; do ls *-"$c".json; echo "scenery/$c"; done)) | "${SSH[@]}" 'sudo tar -C /srv/motonav/data -xf - --no-same-owner'
 echo "swapping the graphs in..."
 "${SSH[@]}" 'set -e; D=/srv/motonav/routing-data
 # Estonia alone became the Baltic map (Estonia, Latvia, Lithuania) on the same port.
