@@ -6,6 +6,6 @@ export const SITE = 'https://motonav.app';
 export const SITE_UPDATED = '2026-12-04';
 // The day the privacy notice and the terms last changed, as shown on them.
 export const LEGAL_UPDATED = '4 December 2026';
-export const SITE_TITLE = 'MotoNav: motorcycle route planner for Finland & Estonia';
+export const SITE_TITLE = 'MotoNav: motorcycle route planner for Finland & the Baltics';
 export const SITE_DESCRIPTION =
-  'Motorcycle route planner and navigation app for Finland and Estonia. Plans rides by curves, views and fuel range, speaks the turns and works offline.';
+  'Motorcycle route planner and navigation app for Finland, Estonia, Latvia and Lithuania. Plans rides by curves, views and fuel range, speaks the turns and works offline.';

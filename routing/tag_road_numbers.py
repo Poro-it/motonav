@@ -83,7 +83,29 @@ def _sweden(letters, n):
     return 2 if n < 100 else 3 if n < 500 else 4
 
 
-BY_COUNTRY = {'latvia': _latvia, 'sweden': _sweden}
+def _denmark(letters, n):
+    # European roads, the O ring roads and one- and two-digit primary routes
+    # are the highways; three-digit secondary routes are regional. The small
+    # roads carry no number at all: see GOOD_UNNUMBERED.
+    if letters in ('E', 'O'):
+        return 2
+    return 2 if n < 100 else 3
+
+
+def _norway(letters, n):
+    # European roads (E 6, E 134) and the one-digit national roads are the
+    # highways. Two-digit roads are regional, not highway: 13, 55 and 63 are
+    # among the best riding roads there. Three and four digits are county
+    # roads, the ones to ride.
+    if letters:
+        return 2  # E roads, and the 'Ring 2' city rings
+    return 2 if n < 10 else 3 if n < 100 else 4
+
+
+BY_COUNTRY = {'latvia': _latvia, 'sweden': _sweden, 'denmark': _denmark, 'norway': _norway}
+# Where the small connecting roads have no numbers, the map's own road class
+# stands in: an unnumbered road of that class ranks good.
+GOOD_UNNUMBERED = {'denmark': {'tertiary'}}
 
 
 def rank(ref, highway, country):
@@ -97,7 +119,9 @@ def rank(ref, highway, country):
         # A road whose only number is a European one is a highway, not a lane.
         if code == 1 and any(letters == 'E' for letters, _ in _parts(ref)):
             code = 2
-    if code == 1 and highway in CONNECTING and country in UNNUMBERED_REGIONAL:
+    if code == 1 and highway in GOOD_UNNUMBERED.get(country, ()):
+        code = 4
+    elif code == 1 and highway in CONNECTING and country in UNNUMBERED_REGIONAL:
         code = 3
     return code
 

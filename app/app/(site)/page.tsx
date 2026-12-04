@@ -25,7 +25,7 @@ const LD = {
       image: `${SITE}/site/share.jpg`,
       screenshot: [`${SITE}/site/screen-plan.webp`, `${SITE}/site/screen-ride.webp`, `${SITE}/site/screen-rider.webp`],
       featureList: ['Route planning by curves and views', 'Fuel stops planned against the tank range', 'Spoken turn guidance', 'Offline rides', 'GPX track import', 'Iron Butt ride planning'],
-      offers: { '@type': 'Offer', price: '0', priceCurrency: 'EUR', description: 'Finland and Estonia are free. By invitation.' },
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'EUR', description: 'Finland, Estonia, Latvia and Lithuania are free. By invitation.' },
       publisher: { '@id': `${SITE}/#org` },
     },
   ],
@@ -74,7 +74,7 @@ const SCREENS: Screen[] = [
 
 // Asked by riders; every answer is something the app does today.
 const FAQ: [string, string][] = [
-  ['Which countries does MotoNav cover?', 'Finland and Estonia, and both are free to ride. More of Europe is planned for members.'],
+  ['Which countries does MotoNav cover?', 'Finland, Estonia, Latvia and Lithuania, and all four are free to ride. More of Europe is planned for members.'],
   [
     'Does the navigation work offline?',
     'Yes. Keep a planned ride on the phone before you leave: the route, the turns, the fuel stops and the map along it are stored, and the ride runs with no signal. Planning a new route needs a connection.',
@@ -189,7 +189,7 @@ export default function Landing() {
               </div>
               <div>
                 <dt>Maps</dt>
-                <dd>Finland and Estonia, free to ride.</dd>
+                <dd>Finland, Estonia, Latvia and Lithuania, free to ride.</dd>
               </div>
               <div>
                 <dt>Network</dt>

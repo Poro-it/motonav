@@ -111,7 +111,7 @@ export async function planRoute(body: any): Promise<PlanOutcome> {
     } catch {
       return { error: 'Routing engine is not running', status: 503 };
     }
-    if (!found) return { error: 'No roads on the loaded maps follow this track (Finland and Estonia for now)', status: 404 };
+    if (!found) return { error: 'No roads on the loaded maps follow this track (Finland, Estonia, Latvia and Lithuania for now)', status: 404 };
     // How much of the track lies within 60 m of the route, sampled every 200 m.
     const routeAlong = measure(found.coords);
     let seen = 0;

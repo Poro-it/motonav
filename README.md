@@ -4,8 +4,8 @@ A motorcycle route planner and navigator that runs in the phone's browser.
 It plans rides by curves, views and fuel range, speaks the turns, and keeps a
 planned ride on the phone so it works with no signal.
 
-The service runs at [motonav.app](https://motonav.app), with maps of Finland
-and Estonia, and is made and run by Poro-IT OÜ, Tallinn.
+The service runs at [motonav.app](https://motonav.app), with maps of Finland,
+Estonia, Latvia and Lithuania, and is made and run by Poro-IT OÜ, Tallinn.
 [Who builds it and why](https://motonav.app/founder).
 
 ## What is in here

@@ -35,7 +35,7 @@ const CAPTAIN: [string, string][] = [
 ];
 
 const HELP: [string, string][] = [
-  ['Free', 'Finland and Estonia cost nothing to ride.'],
+  ['Free', 'Finland, Estonia, Latvia and Lithuania cost nothing to ride.'],
   ['Cost', 'Larger maps and more data need a larger server, and that costs more. If donations come later, they go to keeping the service running.'],
   ['Feedback', 'Tell me what is wrong and what you wish for. The button in the app comes straight to me, and I build from that list.'],
   ['Development', 'Riders who write code are welcome to help. The source is open on GitHub, at github.com/Poro-it/motonav, under the AGPL licence.'],

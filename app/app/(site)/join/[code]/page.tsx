@@ -25,7 +25,7 @@ export default async function Join({ params }: { params: Promise<{ code: string 
             <>
               <div className="head">
                 <h1>You are invited.</h1>
-                <p className="lead">Make your account and ride. Finland and Estonia are free.</p>
+                <p className="lead">Make your account and ride. Finland, Estonia, Latvia and Lithuania are free.</p>
               </div>
               <JoinForm code={code} />
             </>

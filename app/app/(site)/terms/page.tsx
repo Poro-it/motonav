@@ -39,7 +39,7 @@ export default function Terms() {
             <section>
               <h2>Price</h2>
               <p>
-                Finland and Estonia are free to ride. A paid membership for more maps may come later; you are never charged for anything you have not chosen
+                Finland, Estonia, Latvia and Lithuania are free to ride. A paid membership for more maps may come later; you are never charged for anything you have not chosen
                 and paid for yourself.
               </p>
             </section>

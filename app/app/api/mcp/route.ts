@@ -47,7 +47,7 @@ const TOOLS = [
   {
     name: 'plan_route',
     description:
-      'Plan a motorcycle route on the loaded map (Estonia and Finland). round_trip needs hours or km, or a list of via points to loop through; a_to_b needs end. curvy 0-1000 sets how strongly small numbered back roads are preferred over fast roads (default 700). Returns a route_id for the other tools, distance, time, road numbers used, the fuel plan for the bike and how many stops of each kind lie along it.',
+      'Plan a motorcycle route on the loaded map (Finland, Estonia, Latvia and Lithuania). round_trip needs hours or km, or a list of via points to loop through; a_to_b needs end. curvy 0-1000 sets how strongly small numbered back roads are preferred over fast roads (default 700). Returns a route_id for the other tools, distance, time, road numbers used, the fuel plan for the bike and how many stops of each kind lie along it.',
     inputSchema: {
       type: 'object',
       properties: {
