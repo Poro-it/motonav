@@ -168,6 +168,15 @@ export function parseGpx(text: string, fileName: string): GpxTrack[] {
   return out;
 }
 
+// The names of the file's waypoints: all a file without a line has to say
+// (a trail's "closed until spring" notice, for one).
+export function gpxWaypointNames(text: string): string[] {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  if (doc.querySelector('parsererror')) return [];
+  const names = [...doc.querySelectorAll('wpt > name')].map((el) => (el.textContent ?? '').trim().slice(0, 120)).filter(Boolean);
+  return [...new Set(names)].slice(0, 3);
+}
+
 // The part of a line between two distances along it.
 export function sliceKm(coords: LonLat[], fromKm: number, toKm: number): LonLat[] {
   const out: LonLat[] = [];

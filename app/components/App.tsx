@@ -5,7 +5,7 @@ import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { ACTIVE, rebalance, TOTAL, type Weights } from '@/lib/model';
 import { loadPlaces, loadRoutes, newId, trimCoords, type SavedPlace, type SavedRoute } from '@/lib/favorites';
-import { exportGpx, parseGpx, sliceKm, type GpxStop, type GpxTrack } from '@/lib/gpx';
+import { exportGpx, gpxWaypointNames, parseGpx, sliceKm, type GpxStop, type GpxTrack } from '@/lib/gpx';
 import { measure, pointAt, shownDistance, snap, viaThrough, type Step } from '@/lib/nav';
 import { IRON_RIDES, type IronPlan } from '@/lib/ironbutt';
 import { canKeepMaps, downloadMap, dropRide, keepRide, offlineRide, offlineRides, type MapProgress, type OfflineSummary } from '@/lib/offline';
@@ -1265,6 +1265,7 @@ export default function App() {
   // The file's tracks are listed in Saved; picking one makes a route that
   // follows it, 600 km at a time (TRACK_PART_KM), with "Next part" for the rest.
   const [tracks, setTracks] = useState<GpxTrack[]>([]);
+  const [trackNote, setTrackNote] = useState('');
   const [following, setFollowing] = useState<{ track: GpxTrack; fromKm: number } | null>(null);
   // Ride the file's line as drawn, not the roads nearest to it.
   const [asDrawn, setAsDrawn] = useState<boolean>(() => readStored('motonav.asDrawn', { on: false }).on === true);
@@ -1273,9 +1274,12 @@ export default function App() {
   const importGpx = async (file: File | undefined) => {
     if (!file) return;
     if (file.size > 40e6) return setMessage('That file is too large (over 40 MB)');
-    const found = parseGpx(await file.text(), file.name);
+    const text = await file.text();
+    const found = parseGpx(text, file.name);
     setTracks(found);
-    if (!found.length) setMessage('No track found in that file');
+    // Said in the Saved panel itself: the message line is hidden behind it.
+    const said = found.length ? [] : gpxWaypointNames(text);
+    setTrackNote(found.length ? '' : `${file.name} has no track to follow.${said.length ? ` It only says: ${said.join('; ')}` : ''}`);
   };
   const followTrack = async (track: GpxTrack, fromKm: number) => {
     const part = sliceKm(track.coords, fromKm, fromKm + TRACK_PART_KM);
@@ -2363,6 +2367,11 @@ export default function App() {
               />
               <span>Open a GPX file</span>
             </label>
+            {trackNote && (
+              <p className="muted" role="status">
+                {trackNote}
+              </p>
+            )}
             <label className="toggle">
               <input
                 type="checkbox"
