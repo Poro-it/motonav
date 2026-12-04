@@ -5,7 +5,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 type LonLat = [number, number];
-type Row = [number, number, string, string, number]; // lon, lat, kind, name, flag
+type Row = [number, number, string, string, number, number?, number?]; // lon, lat, kind, name, flag, rank (sights), in a big town
+// Shown inside a big town too; everything else there is left out, so the
+// places out on the road are the ones a rider finds.
+const IN_TOWN_TOO = new Set(['fuel', 'camera', 'fire', 'laavu', 'hut']);
 
 export type Poi = {
   kind: string;
@@ -15,6 +18,7 @@ export type Poi = {
   alongKm: number; // where on the route it is nearest
   offKm: number; // how far from the route
   open24?: boolean; // fuel only
+  rank?: number; // sights: 1 local, 2 known, 3 famous
 };
 export type FuelPlan = {
   stops: (Poi & { sinceLastKm: number })[];
@@ -27,6 +31,14 @@ const CORRIDOR: Record<string, number> = {
   camera: 0.05, // only cameras on the road itself
   fuel: 3,
   cafe: 1,
+  food: 1,
+  maker: 3,
+  castle: 2,
+  ruin: 2,
+  museum: 2,
+  mill: 2,
+  nature: 2,
+  monument: 1,
   fire: 2,
   laavu: 2,
   hut: 2,
@@ -115,6 +127,7 @@ export function poisAlong(coords: LonLat[]): Poi[] {
         for (const r of grid.get(`${x},${y}`) ?? []) {
           const d = km(lon, lat, r[0], r[1]);
           if (d > (CORRIDOR[r[2]] ?? 1)) continue;
+          if (r[6] === 1 && !IN_TOWN_TOO.has(r[2])) continue;
           const b = best.get(r);
           if (!b || d < b.offKm) best.set(r, { alongKm: along, offKm: d });
         }
@@ -130,6 +143,7 @@ export function poisAlong(coords: LonLat[]): Poi[] {
       alongKm: Math.round(b.alongKm * 10) / 10,
       offKm: Math.round(b.offKm * 100) / 100,
       ...(r[2] === 'fuel' ? { open24: r[4] === 1 } : {}),
+      ...(r[5] ? { rank: r[5] } : {}),
     }))
     .sort((a, b) => a.alongKm - b.alongKm);
 }

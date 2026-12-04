@@ -67,8 +67,9 @@ type Bike = {
 const GROUPS: { key: string; label: string; color: string; kinds: string[] }[] = [
   { key: 'fuel', label: 'Fuel', color: '#ffd23f', kinds: ['fuel'] },
   { key: 'fire', label: 'Fireplaces', color: '#e5383b', kinds: ['fire', 'laavu', 'hut'] },
-  { key: 'sights', label: 'Sights', color: '#2fbf71', kinds: ['view', 'tower', 'waterfall', 'sight'] },
-  { key: 'cafe', label: 'Cafés', color: '#b28dff', kinds: ['cafe'] },
+  { key: 'sights', label: 'Sights', color: '#2fbf71', kinds: ['view', 'tower', 'waterfall', 'sight', 'castle', 'ruin', 'museum', 'mill', 'nature', 'monument'] },
+  { key: 'cafe', label: 'Eat', color: '#b28dff', kinds: ['cafe', 'food'] },
+  { key: 'maker', label: 'Wine, beer, cider', color: '#ff7eb6', kinds: ['maker'] },
   { key: 'camera', label: 'Cameras', color: '#ffffff', kinds: ['camera'] },
 ];
 const KIND_LABEL: Record<string, string> = {
@@ -80,7 +81,15 @@ const KIND_LABEL: Record<string, string> = {
   tower: 'Tower or lighthouse',
   waterfall: 'Waterfall',
   sight: 'Sight',
+  castle: 'Castle or manor',
+  ruin: 'Ruins',
+  museum: 'Museum',
+  mill: 'Mill',
+  nature: 'Natural sight',
+  monument: 'Monument',
   cafe: 'Café',
+  food: 'Restaurant or pub',
+  maker: 'Maker: wine, cider, beer, spirits or farm shop',
   camera: 'Speed camera',
 };
 const groupOf = (kind: string) => GROUPS.find((g) => g.kinds.includes(kind))?.key ?? '';
@@ -219,6 +228,7 @@ const GROUP_ICON: Record<string, React.ReactNode> = {
     </>
   ),
   cafe: <path d="M4 9h13v5a5 5 0 01-5 5H9a5 5 0 01-5-5zM17 10h1.5a2.5 2.5 0 010 5H17M8 3v3M12 3v3" />,
+  maker: <path d="M7 3h10l-.8 6.2a4.2 4.2 0 01-8.4 0zM12 13.5V20M8 21h8" />,
   camera: (
     <>
       <path d="M3 8h4l2-3h6l2 3h4v11H3z" />
