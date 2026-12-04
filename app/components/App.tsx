@@ -1031,7 +1031,40 @@ export default function App() {
   // --- the rider's account ---
   // An answer of 401 means the session ran out: off to sign in again. No
   // answer at all means no network, and the ride on the phone still works.
-  const [me, setMe] = useState<{ email: string; name: string; signedIn: boolean; admin?: boolean } | null>(null);
+  const [me, setMe] = useState<{ email: string; name: string; signedIn: boolean; admin?: boolean; satFi?: boolean } | null>(null);
+  // --- aerial photos instead of the drawn map ---
+  // Estonia's come straight from the Land Board's open tiles; Finland's pass
+  // through our server, which holds the Land Survey's key (only when it has one).
+  // The photos go under the map's borders and names, so those stay readable.
+  const [sat, setSat] = useState<boolean>(() => readStored('motonav.sat', { on: false }).on === true);
+  const satFi = me?.satFi === true;
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !mapReady) return;
+    const under = m.getLayer('boundary_3') ? 'boundary_3' : 'scenery';
+    const photos: [string, maplibregl.RasterSourceSpecification, boolean][] = [
+      [
+        'sat-fi',
+        { type: 'raster', tiles: [`${location.origin}/api/sat/fi/{z}/{x}/{y}`], tileSize: 256, maxzoom: 16, bounds: [19, 59.4, 31.7, 70.2], attribution: 'Aerial photos: National Land Survey of Finland' },
+        satFi,
+      ],
+      [
+        'sat-ee',
+        { type: 'raster', tiles: ['https://tiles.maaamet.ee/tm/tms/1.0.0/foto@GMC/{z}/{x}/{y}.jpg'], scheme: 'tms', tileSize: 256, maxzoom: 18, bounds: [21.5, 57.45, 28.3, 59.75], attribution: 'Aerial photos: Republic of Estonia Land and Spatial Development Board' },
+        true,
+      ],
+    ];
+    for (const [id, source, have] of photos) {
+      const on = sat && have;
+      if (on && !m.getSource(id)) {
+        m.addSource(id, source);
+        m.addLayer({ id, type: 'raster', source: id }, under);
+      } else if (!on && m.getSource(id)) {
+        m.removeLayer(id);
+        m.removeSource(id);
+      }
+    }
+  }, [sat, satFi, mapReady]);
   const signIn = () => {
     location.href = '/api/auth/login?next=/app';
   };
@@ -2203,6 +2236,17 @@ export default function App() {
               </div>
             )}
 
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={sat}
+                onChange={(e) => {
+                  setSat(e.target.checked);
+                  store('motonav.sat', { on: e.target.checked });
+                }}
+              />
+              <span>Aerial photos on the map ({satFi ? 'Finland and Estonia' : 'Estonia'})</span>
+            </label>
             <label className="toggle">
               <input type="checkbox" checked={gravel} onChange={(e) => setGravel(e.target.checked)} />
               <span>Gravel roads allowed</span>
