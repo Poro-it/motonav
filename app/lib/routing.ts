@@ -1,0 +1,500 @@
+import { buildCustomModel, type Weights } from './model';
+import { nearestGoodRoad } from './goodRoads';
+
+// One routing engine per loaded region, until the regions are merged into one
+// map. The Gulf of Finland keeps the two apart, so a latitude line is enough.
+const ENGINE_EE = process.env.GRAPHHOPPER_URL ?? 'http://localhost:8989';
+const ENGINE_FI = process.env.GRAPHHOPPER_URL_FI ?? 'http://localhost:8991';
+const engineFor = (p: LonLat) => (p[1] >= 59.75 ? ENGINE_FI : ENGINE_EE);
+
+// Whether an engine's map carries scenery scores (it does once the map has
+// been through score_scenery.py and re-imported). Asked once a minute.
+const scoredCache = new Map<string, { at: number; ok: boolean }>();
+async function isScored(engine: string): Promise<boolean> {
+  const hit = scoredCache.get(engine);
+  if (hit && Date.now() - hit.at < 60000) return hit.ok;
+  let ok = false;
+  try {
+    const info = await (await fetch(`${engine}/info`, { signal: AbortSignal.timeout(4000) })).json();
+    ok = !!info?.encoded_values && 'max_height' in info.encoded_values;
+  } catch {
+    /* engine down: the route request itself reports that */
+  }
+  scoredCache.set(engine, { at: Date.now(), ok });
+  return ok;
+}
+const modelFor = async (start: LonLat, w: Weights, gravel: boolean) => buildCustomModel(w, gravel, await isScored(engineFor(start)));
+
+export type LonLat = [number, number];
+export type Target = { km?: number; hours?: number };
+export type RouteResult = {
+  coords: LonLat[];
+  km: number;
+  hours: number;
+  repeatedKm: number;
+  bbox: [number, number, number, number];
+  // Numbered roads ridden, longest first, and km by number length
+  // (index 0 no number, 1 one-two digits, 2 three, 3 four, 4 five or more).
+  roads: { ref: string; km: number }[];
+  kmByDigits: number[];
+  // Average scenery score 0..10 over the route, or null on a map without scores.
+  scenery: number | null;
+  // Turns for navigation, in riding order.
+  steps: Step[];
+};
+// One turn: `at` is the index in `coords` where it happens. Signs are the
+// routing engine's: -3 sharp left, -2 left, -1 slight left, 1..3 the same to
+// the right, -7/7 keep left/right, 6 roundabout (with `exit`), 9 ferry,
+// -98/-8/8 U-turn, 4 arrive, 0 set off.
+export type Step = { at: number; sign: number; name: string; ref: string; exit?: number };
+// `unsnapped` is the index of a point the engine could not put on a road.
+// `snapped` is where each requested point ended up on the road network.
+type Attempt = { route: RouteResult; snapped: LonLat[] } | { route: null; unsnapped: number | null };
+
+function haversineKm(a: LonLat, b: LonLat) {
+  const r = Math.PI / 180;
+  const dLat = (b[1] - a[1]) * r;
+  const dLon = (b[0] - a[0]) * r;
+  const h =
+    Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * r) * Math.cos(b[1] * r) * Math.sin(dLon / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+}
+
+function offset(p: LonLat, km: number, bearingDeg: number): LonLat {
+  const b = (bearingDeg * Math.PI) / 180;
+  return [
+    p[0] + (km * Math.sin(b)) / (111.32 * Math.cos((p[1] * Math.PI) / 180)),
+    p[1] + (km * Math.cos(b)) / 110.57,
+  ];
+}
+
+async function ghRoute(points: LonLat[], customModel: object, heading?: number): Promise<Attempt> {
+  let res: Response;
+  const scored = await isScored(engineFor(points[0]));
+  try {
+    res = await fetch(`${engineFor(points[0])}/route`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(25000),
+      body: JSON.stringify({
+        profile: 'moto',
+        points,
+        points_encoded: false,
+        instructions: true,
+        locale: 'en',
+        pass_through: points.length > 2,
+        // The way the rider is moving, so a reroute does not start with a U-turn.
+        ...(heading != null ? { headings: [heading], heading_penalty: 120 } : {}),
+        details: ['edge_id', 'street_ref', 'max_length', ...(scored ? ['max_height'] : [])],
+        custom_model: customModel,
+      }),
+    });
+  } catch {
+    throw new Error('ROUTING_DOWN');
+  }
+  const data = await res.json().catch(() => null);
+  const path = data?.paths?.[0];
+  if (!res.ok || !path) {
+    // Usually a point with no road near it: sea, or outside the loaded map.
+    const m = /Cannot find point (\d+)/.exec(data?.message ?? '');
+    return { route: null, unsnapped: m ? Number(m[1]) : null };
+  }
+  const coords: LonLat[] = path.points.coordinates.map((c: number[]) => [c[0], c[1]]);
+
+  // Distance ridden where the route has already been, earlier on. Judged by
+  // position, not by road section: the two carriageways of a motorway are
+  // separate sections in the map data, yet riding out on one and home on the
+  // other is the same road to a rider. A point every 50 m counts as repeated
+  // when an earlier part of the route, at least 1 km of riding before it,
+  // passes within 60 m.
+  const STEP = 0.05;
+  const cellOf = (lon: number, lat: number) => [Math.floor(lon * 500), Math.floor(lat * 1000)]; // about 110 m cells this far north
+  const passed = new Map<string, { lon: number; lat: number; km: number }[]>();
+  let repeatedKm = 0;
+  let riddenKm = 0;
+  let nextAt = 0;
+  for (let n = 1; n < coords.length; n++) {
+    const a = coords[n - 1];
+    const b = coords[n];
+    const seg = haversineKm(a, b);
+    while (nextAt <= riddenKm + seg) {
+      const t = seg ? (nextAt - riddenKm) / seg : 0;
+      const lon = a[0] + (b[0] - a[0]) * t;
+      const lat = a[1] + (b[1] - a[1]) * t;
+      const [cx, cy] = cellOf(lon, lat);
+      let again = false;
+      for (let x = cx - 1; x <= cx + 1 && !again; x++)
+        for (let y = cy - 1; y <= cy + 1 && !again; y++)
+          for (const q of passed.get(`${x},${y}`) ?? [])
+            if (nextAt - q.km > 1 && haversineKm([lon, lat], [q.lon, q.lat]) < 0.06) {
+              again = true;
+              break;
+            }
+      if (again) repeatedKm += STEP;
+      const key = `${cx},${cy}`;
+      const list = passed.get(key);
+      if (list) list.push({ lon, lat, km: nextAt });
+      else passed.set(key, [{ lon, lat, km: nextAt }]);
+      nextAt += STEP;
+    }
+    riddenKm += seg;
+  }
+  const span = (from: number, to: number) => {
+    let d = 0;
+    for (let i = from; i < to; i++) d += haversineKm(coords[i], coords[i + 1]);
+    return d;
+  };
+  const byRef = new Map<string, number>();
+  for (const [from, to, ref] of (path.details?.street_ref ?? []) as [number, number, string | null][]) {
+    if (ref) byRef.set(ref, (byRef.get(ref) ?? 0) + span(from, to));
+  }
+  const roads = [...byRef]
+    .map(([ref, km]) => ({ ref, km: Math.round(km * 10) / 10 }))
+    .filter((r) => r.km >= 1)
+    .sort((a, b) => b.km - a.km)
+    .slice(0, 12);
+  const kmByDigits = [0, 0, 0, 0, 0];
+  for (const [from, to, code] of (path.details?.max_length ?? []) as [number, number, number | null][]) {
+    const i = code != null && code >= 1 && code <= 5 ? Math.round(code) - 1 : 0;
+    kmByDigits[i] += span(from, to);
+  }
+  let scoreKm = 0;
+  let scoredKm = 0;
+  for (const [from, to, v] of (path.details?.max_height ?? []) as [number, number, number | null][]) {
+    if (v == null || !Number.isFinite(v)) continue;
+    const d = span(from, to);
+    scoreKm += Math.min(10, Math.max(0, (v - 1) / 0.4)) * d;
+    scoredKm += d;
+  }
+  // Turns only: "continue" lines and the shaping points a loop is built on
+  // are not something to tell a rider.
+  const steps: Step[] = [];
+  for (const ins of (path.instructions ?? []) as any[]) {
+    const at = ins.interval?.[0];
+    if (typeof at !== 'number' || ins.sign === 5) continue;
+    if (ins.sign === 0 && steps.length) continue;
+    steps.push({
+      at,
+      sign: ins.sign,
+      name: typeof ins.street_name === 'string' ? ins.street_name.slice(0, 80) : '',
+      ref: typeof ins.street_ref === 'string' ? ins.street_ref.slice(0, 20) : '',
+      ...(ins.sign === 6 && typeof ins.exit_number === 'number' ? { exit: ins.exit_number } : {}),
+    });
+  }
+  return {
+    route: {
+      coords,
+      steps,
+      km: path.distance / 1000,
+      hours: path.time / 3.6e6,
+      repeatedKm,
+      bbox: path.bbox,
+      roads,
+      kmByDigits: kmByDigits.map((k) => Math.round(k * 10) / 10),
+      scenery: scored && scoredKm > 0 ? Math.round((scoreKm / scoredKm) * 10) / 10 : null,
+    },
+    snapped: (path.snapped_waypoints?.coordinates ?? points).map((c: number[]) => [c[0], c[1]]),
+  };
+}
+
+// A via point on a dead-end road makes the route ride in and straight back
+// out. If the route does that around `via`, return the junction where the
+// detour starts, so the via point can be moved there. Otherwise null.
+function spurBase(coords: LonLat[], via: LonLat): LonLat | null {
+  let k = -1;
+  let best = 0.05; // the route passes through its via points, so this is near zero
+  for (let n = 1; n < coords.length - 1; n++) {
+    const d = haversineKm(coords[n], via);
+    if (d < best) {
+      best = d;
+      k = n;
+    }
+  }
+  if (k < 0) return null;
+  // Walk outward both ways by distance while the road ridden in is the road
+  // ridden out. By distance, not point by point: the two legs of a stub
+  // rarely have their points in the same places.
+  const walker = (tip: number, dir: 1 | -1) => {
+    let n = tip;
+    let done = 0; // km walked to coords[n]
+    return (km: number): LonLat | null => {
+      while (n + dir >= 0 && n + dir < coords.length) {
+        const seg = haversineKm(coords[n], coords[n + dir]);
+        if (done + seg >= km) {
+          const t = seg ? (km - done) / seg : 0;
+          return [coords[n][0] + (coords[n + dir][0] - coords[n][0]) * t, coords[n][1] + (coords[n + dir][1] - coords[n][1]) * t];
+        }
+        done += seg;
+        n += dir;
+      }
+      return null;
+    };
+  };
+  // The route does not always turn back at the via point itself: it may ride
+  // on to the next junction first. So every point within 1.5 km along the
+  // route is tried as the turn-back point, and the longest stub wins.
+  const STEP = 0.03;
+  let lengthKm = 0;
+  let base: LonLat | null = null;
+  const tryTip = (tip: number) => {
+    const back = walker(tip, -1);
+    const ahead = walker(tip, 1);
+    let len = 0;
+    let at: LonLat | null = null;
+    for (let km = STEP; km < 60; km += STEP) {
+      const a = back(km);
+      const b = ahead(km);
+      if (!a || !b || haversineKm(a, b) > 0.015) break;
+      len = km;
+      at = a;
+    }
+    if (len > lengthKm) {
+      lengthKm = len;
+      // a little before the stub begins, on the road ridden in: a via point
+      // there is passed straight through, with no turn-back left at all
+      base = back(len + 0.06) ?? at;
+    }
+  };
+  for (const dir of [1, -1]) {
+    let gone = 0;
+    for (let n = k; n > 0 && n < coords.length - 1 && gone < 1.5; n += dir) {
+      if (n !== k || dir === 1) tryTip(n);
+      gone += haversineKm(coords[n], coords[n + dir]);
+    }
+  }
+  return lengthKm > 0.15 ? base : null;
+}
+
+export async function routeAtoB(start: LonLat, end: LonLat, w: Weights, gravel: boolean, heading?: number) {
+  return (await ghRoute([start, end], await modelFor(start, w, gravel), heading)).route;
+}
+
+// A route through the given points, in order. `stops` are the places the
+// rider really goes to (fuel, added stops): riding in and back out there is
+// right. The other points only hold the route's shape, and one of those can
+// make the route ride down a road and straight back; such a point is moved
+// back to the junction where that stub starts.
+export async function routeVia(points: LonLat[], w: Weights, gravel: boolean, heading?: number, stops: LonLat[] = []) {
+  const model = await modelFor(points[0], w, gravel);
+  let pts = points;
+  let found = await ghRoute(pts, model, heading);
+  for (let pass = 0; pass < 3 && found.route && pts.length > 2; pass++) {
+    const now = found;
+    const isStop = (p: LonLat) => stops.some((s) => haversineKm(s, p) < 0.03);
+    // moved to where the stub leaves the through road, so the route keeps its shape
+    let moved = false;
+    const keep = pts.map((p, n) => {
+      if (n === 0 || n === pts.length - 1 || isStop(p)) return p;
+      const base = spurBase(now.route.coords, now.snapped[n] ?? p);
+      if (base) moved = true;
+      return base ?? p;
+    });
+    if (!moved) break;
+    const next = await ghRoute(keep, model, heading);
+    if (!next.route || next.route.repeatedKm >= found.route.repeatedKm) break;
+    pts = keep;
+    found = next;
+  }
+  return found.route;
+}
+
+// One try at a route through `points`; when a point has no road near it (sea,
+// outside the map) `unsnapped` says which, so the caller can move it.
+export async function tryVia(points: LonLat[], w: Weights, gravel: boolean): Promise<{ route: RouteResult | null; unsnapped: number | null }> {
+  const a = await ghRoute(points, await modelFor(points[0], w, gravel));
+  return a.route ? { route: a.route, unsnapped: null } : { route: null, unsnapped: a.unsnapped };
+}
+
+// Out and back: the one-way half of a ride of `totalKm` that returns the
+// same way. Tries twelve compass directions, stretches each toward the
+// wanted length, and keeps the quickest ones that are long enough. The
+// caller picks the turnaround place near the far end and routes there and back.
+export async function routeOutbound(start: LonLat, totalKm: number, w: Weights, gravel: boolean, seed: number): Promise<RouteResult | null> {
+  const model = await modelFor(start, w, gravel);
+  const half = (totalKm / 2) * 1.02; // a little long, so there is a place to turn past the half-way mark
+  // A far point can land where there is no road (wilderness, sea): then a
+  // little to either side is tried.
+  const one = async (heading: number, dist: number) => {
+    for (const side of [0, 5, -5, 10, -10]) {
+      try {
+        const r = (await ghRoute([start, offset(start, dist, heading + side)], model)).route;
+        if (r) return r;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+  let pool = await Promise.all(
+    Array.from({ length: 12 }, async (_, i) => {
+      const heading = i * 30 + (seed % 2) * 15; // "Another" also looks between the first directions
+      const dist = half / 1.25;
+      return { heading, dist, r: await one(heading, dist) };
+    }),
+  );
+  for (let round = 0; round < 3; round++) {
+    pool = await Promise.all(
+      pool.map(async (c) => {
+        if (!c.r || Math.abs(c.r.km - half) / half < 0.02) return c;
+        const dist = c.dist * Math.min(1.6, Math.max(0.6, half / c.r.km));
+        const r = await one(c.heading, dist);
+        // a direction that runs into the sea or a border keeps its best try
+        return r && Math.abs(r.km - half) < Math.abs(c.r.km - half) ? { ...c, dist, r } : c;
+      }),
+    );
+  }
+  const fits = pool
+    .filter((c): c is { heading: number; dist: number; r: RouteResult } => !!c.r && c.r.km >= totalKm / 2 && c.r.km <= half * 1.06)
+    .sort((a, b) => a.r.hours / a.r.km - b.r.hours / b.r.km);
+  if (!fits.length) return null;
+  return fits[Math.floor(seed / 2) % Math.min(3, fits.length)].r;
+}
+
+// Round trip: lay a ring of three via points beside the start, in several
+// compass directions, and keep the loop that hits the target and repeats the
+// least road. A via point that lands in the sea is pulled toward the start.
+export async function routeRoundTrip(
+  start: LonLat,
+  target: Target,
+  w: Weights,
+  gravel: boolean,
+  seed: number,
+): Promise<RouteResult | null> {
+  const model = await modelFor(start, w, gravel);
+  // A ferry inside a loop wrecks the timing and is rarely what the rider wants.
+  model.priority.push({ if: 'road_environment == FERRY', multiply_by: '0' });
+
+  const byTime = target.hours != null;
+  const goal = byTime ? target.hours! : target.km!;
+  const measure = (r: RouteResult) => (byTime ? r.hours : r.km);
+  const guessKm = byTime ? goal * 60 : goal;
+  const DETOUR = 1.35; // roads are longer than the ring drawn through them
+
+  const loop = async (radiusKm: number, heading: number, clockwise: boolean) => {
+    const centre = offset(start, radiusKm, heading);
+    const turn = clockwise ? 90 : -90;
+    // Each turning point moves to the nearest four-digit-plus road, when one
+    // is close enough not to bend the loop out of shape. Only when the rider
+    // asked for curvy roads at all.
+    const reach = Math.min(radiusKm * 0.5, 20);
+    const via = [1, 2, 3].map((i) => {
+      const p = offset(centre, radiusKm, heading + 180 + turn * i);
+      return (w.curvy >= 200 && nearestGoodRoad(p, reach, gravel)) || p;
+    });
+    let found: { route: RouteResult; snapped: LonLat[] } | null = null;
+    for (let attempt = 0; attempt < 4 && !found; attempt++) {
+      const a = await ghRoute([start, ...via, start], model);
+      if (a.route) {
+        found = a;
+        break;
+      }
+      const i = a.unsnapped;
+      if (i == null || i < 1 || i > 3) return null;
+      const v = via[i - 1];
+      via[i - 1] = [v[0] + (start[0] - v[0]) * 0.35, v[1] + (start[1] - v[1]) * 0.35];
+    }
+    if (!found) return null;
+
+    // Move via points off dead ends, so the loop has no ride-in-ride-back stubs.
+    for (let pass = 0; pass < 3; pass++) {
+      const moved = found.snapped.slice(1, -1).map((v) => spurBase(found!.route.coords, v));
+      if (!moved.some(Boolean)) break;
+      const next = found.snapped.slice(1, -1).map((v, n) => moved[n] ?? v);
+      const a = await ghRoute([start, ...next, start], model);
+      if (!a.route || a.route.repeatedKm >= found.route.repeatedKm) break;
+      found = a;
+    }
+    return found.route;
+  };
+  // Riders dislike riding a road twice, so repeated distance weighs heavily
+  // against missing the time or distance target.
+  // When the rider asked for curvy roads, a loop also scores by how much of
+  // it runs on four-digit-plus roads, and loses for one- and two-digit highway.
+  // With the Scenery slider up, a loop also scores by its average scenery.
+  const sceneryShare = w.scenery / 1000;
+  const curvyShare = w.curvy / 1000;
+  const score = (r: RouteResult) => {
+    const km = Math.max(1, r.km);
+    const good = (r.kmByDigits[3] + r.kmByDigits[4]) / km;
+    const highway = r.kmByDigits[1] / km;
+    return (
+      Math.abs(measure(r) - goal) / goal +
+      (4 * r.repeatedKm) / km -
+      curvyShare * 0.6 * good +
+      curvyShare * 0.3 * highway -
+      sceneryShare * 1.5 * ((r.scenery ?? 0) / 10)
+    );
+  };
+
+  type Candidate = { heading: number; clockwise: boolean; radius: number; r: RouteResult };
+  const keep = (list: { heading: number; clockwise: boolean; radius: number; r: RouteResult | null }[]) =>
+    list.filter((c): c is Candidate => c.r !== null);
+
+  const radius0 = guessKm / (DETOUR * 2 * Math.PI);
+  let pool = keep(
+    await Promise.all(
+      [0, 1, 2, 3, 4, 5, 6, 7].map(async (i) => {
+        // "Another loop" steps through the three best loops of one set of
+        // directions, then turns the whole set by a third of a step.
+        const heading = (Math.floor(seed / 3) * 15 + i * 45) % 360;
+        const clockwise = i % 2 === 0;
+        return { heading, clockwise, radius: radius0, r: await loop(radius0, heading, clockwise) };
+      }),
+    ),
+  ).sort((a, b) => score(a.r) - score(b.r));
+  if (!pool.length) return null;
+
+  // Resize the best loops toward the target, three rounds.
+  for (let round = 0; round < 3; round++) {
+    const resized = keep(
+      await Promise.all(
+        pool.slice(0, 4).map(async (c) => {
+          const radius = c.radius * Math.min(2, Math.max(0.5, goal / measure(c.r)));
+          return { ...c, radius, r: await loop(radius, c.heading, c.clockwise) };
+        }),
+      ),
+    );
+    pool = [...resized, ...pool].sort((a, b) => score(a.r) - score(b.r));
+    if (Math.abs(measure(pool[0].r) - goal) / goal < 0.04) break;
+  }
+  // Best loop first; the rider's "Another loop" taps pick the second and
+  // third best, as long as they are different loops and not far off target.
+  const distinct: Candidate[] = [];
+  for (const c of pool) {
+    if (distinct.length && Math.abs(measure(c.r) - goal) / goal > 0.15) continue;
+    if (distinct.length && c.r.repeatedKm > Math.max(3, 0.02 * c.r.km)) continue;
+    const key = (r: RouteResult) => r.roads.slice(0, 4).map((x) => x.ref).join(',');
+    if (!distinct.some((d) => d.heading === c.heading || key(d.r) === key(c.r))) distinct.push(c);
+    if (distinct.length === 3) break;
+  }
+  return distinct[seed % distinct.length].r;
+}
+
+// A route that follows a recorded or downloaded track (GPX). Points are taken
+// along the track about every 2 km and the roads are routed through them in
+// order, gravel allowed, so the result holds the track's line and gets turn
+// instructions. A point with no road near it on our map (a footpath, a ford,
+// a stretch outside the map) is dropped and the route bridges the gap.
+export async function routeTrack(track: LonLat[]): Promise<RouteResult | null> {
+  const along = [0];
+  for (let i = 1; i < track.length; i++) along.push(along[i - 1] + haversineKm(track[i - 1], track[i]));
+  const total = along[along.length - 1];
+  const count = Math.min(250, Math.max(2, Math.round(total / 2) + 1));
+  let pts: LonLat[] = [];
+  let k = 0;
+  for (let n = 0; n < count; n++) {
+    const at = (total * n) / (count - 1);
+    while (k < along.length - 1 && along[k + 1] < at) k++;
+    pts.push(track[Math.min(track.length - 1, along[k + 1] - at < at - along[k] ? k + 1 : k)]);
+  }
+  pts = pts.filter((p, n) => n === 0 || haversineKm(p, pts[n - 1]) > 0.05);
+  const w: Weights = { fast: 1000, curvy: 0, scenery: 0, sights: 0 };
+  const model = await modelFor(pts[0], w, true);
+  for (let attempt = 0; attempt < 25 && pts.length >= 2; attempt++) {
+    const found = await ghRoute(pts, model);
+    if (found.route) return (await routeVia(pts, w, true).catch(() => null)) ?? found.route;
+    if (found.unsnapped == null) return null;
+    pts.splice(found.unsnapped, 1);
+  }
+  return null;
+}

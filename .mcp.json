@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "motonav": {
+      "type": "http",
+      "url": "http://localhost:3300/api/mcp"
+    }
+  }
+}

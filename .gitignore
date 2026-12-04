@@ -1,0 +1,13 @@
+node_modules/
+.next/
+.env*
+*.log
+app/public/maplibre/
+app/data/
+app/user-data/
+app/certificates/
+shots/
+.audit/
+*.tsbuildinfo
+__pycache__/
+app/.hallmark/

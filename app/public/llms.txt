@@ -1,0 +1,29 @@
+# MotoNav
+
+> MotoNav is a motorcycle route planner and navigation app that runs in a phone's browser. It plans rides by curves, views and fuel range, speaks the turns, and keeps a planned ride on the phone so it works with no signal. Maps cover Finland and Estonia. It is invite only for now.
+
+## What it does
+
+- Plans a round trip or a ride to a place, by ride time or distance, with a slider between fast and curvy roads.
+- Counts fuel against the bike's tank range and plans fuel stops before the reserve.
+- Marks fuel, fireplaces, lean-to shelters, wilderness huts, viewpoints, towers, waterfalls, cafés and speed cameras along the route.
+- Navigates with spoken turns, a pause for fuelling, and a new line back when the rider leaves the route.
+- Three ride views: rider's view at road level, tilted map, flat map.
+- Keeps a planned ride and its map on the phone for riding without a connection.
+- Imports GPX tracks and follows them.
+- Plans Iron Butt rides (for example a SaddleSore 1600K) with fuel receipts and a schedule.
+
+## Facts
+
+- Address: https://motonav.app/
+- Runs in the browser and installs to the home screen; there is no app-store app.
+- Maps: Finland and Estonia, free to use. More of Europe is planned for members.
+- Accounts: by invitation from a rider who already uses it.
+- Map data: OpenStreetMap contributors. Routing: GraphHopper. Map drawing: OpenFreeMap.
+
+## Pages
+
+- [The founder](https://motonav.app/founder): who builds MotoNav and why
+- [Privacy](https://motonav.app/privacy): what is kept about a rider, for how long, and how to get a copy
+- [Terms](https://motonav.app/terms): the terms of use
+- [Front page](https://motonav.app/): what MotoNav does, with screens of the planner and the ride views

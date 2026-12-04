@@ -1,0 +1,58 @@
+// Saved routes and places: the shapes, shared by the app, the server store
+// (lib/store.ts) and the MCP. They used to live in the browser; the load
+// functions here only read that old copy so it can be moved to the server.
+import type { IronPlan } from './ironbutt';
+import type { Weights } from './model';
+import type { Step } from './routing';
+
+type LonLat = [number, number];
+
+export type SavedPlace = { id: string; name: string; detail: string; point: LonLat };
+export type SavedRoute = {
+  id: string;
+  name: string;
+  savedAt: string;
+  // The choices that produced the route, so the screen shows them again.
+  mode: 'round' | 'ab';
+  start: LonLat;
+  end: { name: string; detail: string; point: LonLat } | null;
+  weights: Weights;
+  gravel: boolean;
+  targetBy: 'hours' | 'km';
+  hours: number;
+  km: number;
+  seed: number;
+  // The route itself, exactly as saved. Loops are not reproducible from the
+  // choices alone once the map data is updated.
+  route: {
+    coords: LonLat[];
+    km: number;
+    hours: number;
+    repeatedKm: number;
+    bbox: number[];
+    roads?: { ref: string; km: number }[];
+    steps?: Step[]; // turns for navigation; routes saved before 2026-12-02 have none
+    ironbutt?: IronPlan; // the receipt stops and schedule of an Iron Butt ride
+  };
+};
+
+const ROUTES = 'motonav.routes';
+const PLACES = 'motonav.places';
+
+function read<T>(key: string): T[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+export const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+
+// About 1 m precision; a third of the size of full coordinates.
+export const trimCoords = (coords: LonLat[]): LonLat[] =>
+  coords.map(([lon, lat]) => [Math.round(lon * 1e5) / 1e5, Math.round(lat * 1e5) / 1e5]);
+
+export const loadRoutes = () => read<SavedRoute>(ROUTES);
+export const loadPlaces = () => read<SavedPlace>(PLACES);

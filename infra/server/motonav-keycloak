@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# On the server: sets up the Keycloak realm for MotoNav, or invites a rider.
+#   sudo motonav-keycloak                          realm and client (safe to repeat)
+#   sudo motonav-keycloak invite rider@example.com "Rider Name"
+# Prints the rider's one-time password; they choose their own at first sign-in.
+set -euo pipefail
+val() { grep -m1 "^$2=" "$1" | cut -d= -f2-; }
+export APP_URL="$(val /etc/motonav/app.env APP_URL)"
+export AUTH_SECRET="$(val /etc/motonav/app.env AUTH_SECRET)"
+export KEYCLOAK_URL="$(val /etc/motonav/app.env KEYCLOAK_URL)"
+export KEYCLOAK_ADMIN="$(val /etc/motonav/keycloak.env KC_BOOTSTRAP_ADMIN_USERNAME)"
+export KEYCLOAK_ADMIN_PASSWORD="$(val /etc/motonav/keycloak.env KC_BOOTSTRAP_ADMIN_PASSWORD)"
+# mail settings, when the box has them
+for k in SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASS SMTP_FROM; do v="$(val /etc/motonav/secrets.env $k || true)"; [ -n "$v" ] && export "$k=$v"; done
+# our sign-in theme: copied from the release, taken into use by the realm (a new theme needs: systemctl restart keycloak)
+if [ -d /srv/motonav/current/keycloak-theme/motonav ]; then
+  rm -rf /opt/keycloak/themes/motonav && cp -r /srv/motonav/current/keycloak-theme/motonav /opt/keycloak/themes/motonav && chown -R keycloak:keycloak /opt/keycloak/themes/motonav
+  export LOGIN_THEME=motonav
+fi
+exec node /srv/motonav/current/scripts/keycloak-setup.mjs "$@"

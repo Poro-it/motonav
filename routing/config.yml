@@ -1,0 +1,52 @@
+graphhopper:
+  datareader.file: ""          # set on the command line by run.sh
+  graph.location: graph-cache
+
+  profiles:
+    # Base profile: legal access and realistic speed only. It must stay the
+    # "fastest" case, because per-request custom models (the sliders) can only
+    # make roads less attractive than this, never more, when landmarks are used.
+    - name: moto
+      turn_costs:
+        vehicle_types: [motorcycle, motor_vehicle]
+        u_turn_costs: 60
+      custom_model_files: [moto.json]
+
+  # No CH: every request carries its own slider weights, so we need the
+  # flexible mode, sped up with landmarks.
+  profiles_ch: []
+  profiles_lm:
+    - profile: moto
+
+  graph.encoded_values: >-
+    car_access, car_average_speed, road_access, road_class, road_environment,
+    track_type, surface, smoothness, curvature, urban_density, roundabout,
+    toll, country, max_speed, max_length, max_height
+  graph.urban_density.threads: 8
+  custom_models.directory: .
+
+  prepare.min_network_size: 200
+  prepare.subnetworks.threads: 2
+  routing.snap_preventions_default: tunnel, bridge, ferry
+  routing.non_ch.max_waypoint_distance: 5000000
+  import.osm.ignored_highways: footway,construction,cycleway,path,steps,pedestrian,bridleway
+  graph.dataaccess.default_type: RAM_STORE
+
+server:
+  application_connectors:
+    - type: http
+      port: 8989
+      bind_host: 0.0.0.0
+      max_request_header_size: 50k
+  request_log:
+    appenders: []
+  admin_connectors:
+    - type: http
+      port: 8990
+      bind_host: localhost
+
+logging:
+  appenders:
+    - type: console
+      time_zone: UTC
+      log_format: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level %logger{36} - %msg%n"
