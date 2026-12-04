@@ -192,7 +192,7 @@ async function call(name: string, a: any): Promise<unknown> {
         seed: Number.isInteger(a.alternative) ? a.alternative : 0,
         bike: { rangeKm: a.bike_range_km ?? 600, reservePct: a.reserve_pct ?? 20 },
       };
-      const out = await planRoute(request);
+      const out = await planRoute(request, true);
       if ('error' in out) return fail(out.error);
       const r = out.route;
       const counts: Record<string, number> = {};

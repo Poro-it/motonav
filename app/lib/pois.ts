@@ -18,6 +18,7 @@ export type Poi = {
   alongKm: number; // where on the route it is nearest
   offKm: number; // how far from the route
   open24?: boolean; // fuel only
+  town?: boolean; // fuel only: inside a big town
   rank?: number; // sights: 1 local, 2 known, 3 famous
 };
 export type FuelPlan = {
@@ -90,15 +91,15 @@ const km = (aLon: number, aLat: number, bLon: number, bLat: number) => {
 };
 
 // Every fuel station in the loaded data: the places a long loop can turn at.
-export function fuelStations(): { lon: number; lat: number; name: string }[] {
+export function fuelStations(): { lon: number; lat: number; name: string; town: boolean }[] {
   const files = dataFiles();
   const sig = signature(files);
   if (!grid || sig !== loadedFiles) {
     grid = load(files);
     loadedFiles = sig;
   }
-  const out: { lon: number; lat: number; name: string }[] = [];
-  for (const cell of grid.values()) for (const r of cell) if (r[2] === 'fuel') out.push({ lon: r[0], lat: r[1], name: r[3] });
+  const out: { lon: number; lat: number; name: string; town: boolean }[] = [];
+  for (const cell of grid.values()) for (const r of cell) if (r[2] === 'fuel') out.push({ lon: r[0], lat: r[1], name: r[3], town: r[6] === 1 });
   return out;
 }
 
@@ -142,7 +143,7 @@ export function poisAlong(coords: LonLat[]): Poi[] {
       lat: r[1],
       alongKm: Math.round(b.alongKm * 10) / 10,
       offKm: Math.round(b.offKm * 100) / 100,
-      ...(r[2] === 'fuel' ? { open24: r[4] === 1 } : {}),
+      ...(r[2] === 'fuel' ? { open24: r[4] === 1, ...(r[6] === 1 ? { town: true } : {}) } : {}),
       ...(r[5] ? { rank: r[5] } : {}),
     }))
     .sort((a, b) => a.alongKm - b.alongKm);

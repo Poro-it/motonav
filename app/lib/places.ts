@@ -3,14 +3,17 @@
 // outside service.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { CLOSED_COUNTRIES } from './routing';
 
 type LonLat = [number, number];
 type Row = [number, number, string, number]; // lon, lat, name, size (3 city, 2 town, 1 village)
 
 let rows: Row[] = [];
+let openRows: Row[] = [];
 let loaded = '';
 
-function all(): Row[] {
+// `allMaps` false leaves out the countries that are not open to every rider.
+function all(allMaps = true): Row[] {
   const dir = join(process.cwd(), 'data');
   const files = existsSync(dir)
     ? readdirSync(dir)
@@ -20,16 +23,19 @@ function all(): Row[] {
   const sig = files.map((f) => `${f}:${statSync(f).mtimeMs}`).join('|');
   if (sig !== loaded) {
     rows = [];
+    openRows = [];
     for (const f of files) {
       try {
-        rows.push(...(JSON.parse(readFileSync(f, 'utf8')) as Row[]));
+        const list = JSON.parse(readFileSync(f, 'utf8')) as Row[];
+        rows.push(...list);
+        if (!CLOSED_COUNTRIES.some((c) => f.endsWith(`places-${c}.json`))) openRows.push(...list);
       } catch {
         /* a damaged file only costs the names */
       }
     }
     loaded = sig;
   }
-  return rows;
+  return allMaps ? rows : openRows;
 }
 
 const km = (a: LonLat, r: Row) => {
@@ -56,10 +62,10 @@ export function nearestPlace(p: LonLat): { name: string; km: number } | null {
 const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
 // Towns and villages whose name starts with the query; bigger and nearer first.
-export function searchPlaces(query: string, near: LonLat | null, limit: number) {
+export function searchPlaces(query: string, near: LonLat | null, limit: number, allMaps = true) {
   const q = fold(query.trim());
   if (q.length < 2) return [];
-  return all()
+  return all(allMaps)
     .filter((r) => fold(r[2]).startsWith(q))
     .map((r) => ({ name: r[2], lat: r[1], lon: r[0], size: r[3], km: near ? km(near, r) : 0 }))
     .sort((a, b) => Number(fold(b.name) === q) - Number(fold(a.name) === q) || b.size - a.size || a.km - b.km)

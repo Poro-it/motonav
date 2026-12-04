@@ -1,11 +1,85 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { buildCustomModel, type Gravel, type Weights } from './model';
 import { nearestGoodRoad, scenicRoadNear } from './goodRoads';
 
-// One routing engine per loaded region, until the regions are merged into one
-// map. The Gulf of Finland keeps the two apart, so a latitude line is enough.
-const ENGINE_EE = process.env.GRAPHHOPPER_URL ?? 'http://localhost:8989';
-const ENGINE_FI = process.env.GRAPHHOPPER_URL_FI ?? 'http://localhost:8991';
-const engineFor = (p: LonLat) => (p[1] >= 59.75 ? ENGINE_FI : ENGINE_EE);
+// One routing engine per loaded region. A point belongs to the engine whose
+// roads are nearest to it: each engine is asked, and the answer is kept.
+// `open` regions are for every rider; the others only for those given all
+// maps (admins, for now), so a region can be on the server before it opens.
+const ENGINES = [
+  { id: 'baltic', url: process.env.GRAPHHOPPER_URL ?? 'http://localhost:8989', open: true },
+  { id: 'finland', url: process.env.GRAPHHOPPER_URL_FI ?? 'http://localhost:8991', open: true },
+  { id: 'nordic', url: process.env.GRAPHHOPPER_URL_NORDIC ?? 'http://localhost:8993', open: false },
+];
+// Countries of the regions that are not open; their data files carry the name.
+export const CLOSED_COUNTRIES = ['sweden', 'norway', 'denmark'];
+
+const access = new AsyncLocalStorage<{ allMaps: boolean; bypassTowns?: boolean }>();
+// Runs `fn` for a rider who may (or may not) use the regions that are not open.
+export const withMapAccess = <T>(allMaps: boolean, fn: () => Promise<T>) => access.run({ allMaps }, fn);
+const allMaps = () => access.getStore()?.allMaps === true;
+// For the rest of this plan, routes go round built-up areas where a way round
+// exists. An Iron Butt ride asks for it: a town costs a few minutes on paper
+// and far more in lights, crossings, traffic and speed traps.
+export const bypassTowns = () => {
+  const store = access.getStore();
+  if (store) store.bypassTowns = true;
+};
+// A road piece in a town counts as about three times its length, one among
+// houses as almost twice. Motorways are left alone: they have no crossings.
+// No ferries either: a boat's waiting and crossing time is not riding, and
+// an Iron Butt ride has no hours to give away.
+const TOWN_RULES: Record<string, string>[] = [
+  { if: 'road_environment == FERRY', multiply_by: '0' },
+  { if: 'urban_density == CITY && road_class != MOTORWAY', multiply_by: '0.35' },
+  { if: 'urban_density == RESIDENTIAL && road_class != MOTORWAY', multiply_by: '0.55' },
+];
+
+// Metres from `p` to the nearest road of an engine; Infinity when it has none
+// near, or is not running (an engine that is down is asked again after a minute).
+const downUntil = new Map<string, number>();
+async function roadDistance(url: string, p: LonLat): Promise<number> {
+  if ((downUntil.get(url) ?? 0) > Date.now()) return Infinity;
+  try {
+    const res = await fetch(`${url}/nearest?point=${p[1]},${p[0]}`, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return Infinity;
+    const d = (await res.json())?.distance;
+    return typeof d === 'number' ? d : Infinity;
+  } catch {
+    downUntil.set(url, Date.now() + 60000);
+    return Infinity;
+  }
+}
+
+const regionCache = new Map<string, { at: number; id: string }>();
+// The region whose roads are nearest to `p`, among all regions.
+async function regionOf(p: LonLat): Promise<(typeof ENGINES)[number]> {
+  const key = `${p[0].toFixed(2)},${p[1].toFixed(2)}`;
+  const hit = regionCache.get(key);
+  if (hit && Date.now() - hit.at < 600000) return ENGINES.find((e) => e.id === hit.id)!;
+  const dist = await Promise.all(ENGINES.map((e) => roadDistance(e.url, p)));
+  let best = 0;
+  for (let i = 1; i < dist.length; i++) if (dist[i] < dist[best]) best = i;
+  // nothing answered: the old rule, so a lone engine still works
+  if (dist[best] === Infinity) return p[1] >= 59.75 ? ENGINES[1] : ENGINES[0];
+  if (regionCache.size > 5000) regionCache.clear();
+  regionCache.set(key, { at: Date.now(), id: ENGINES[best].id });
+  return ENGINES[best];
+}
+
+// True when `p` lies in a region this rider may not use yet.
+export async function mapClosedAt(p: LonLat): Promise<boolean> {
+  return !allMaps() && !(await regionOf(p)).open;
+}
+
+// The engine to ask for a route from `p`. A rider without all maps never
+// reaches a closed region's engine: planRoute refuses first (mapClosedAt),
+// and this falls back to the open engines.
+async function engineFor(p: LonLat): Promise<string> {
+  const region = await regionOf(p);
+  if (region.open || allMaps()) return region.url;
+  return p[1] >= 59.75 ? ENGINES[1].url : ENGINES[0].url;
+}
 
 // Whether an engine's map carries scenery scores (it does once the map has
 // been through score_scenery.py and re-imported). Asked once a minute.
@@ -23,7 +97,11 @@ async function isScored(engine: string): Promise<boolean> {
   scoredCache.set(engine, { at: Date.now(), ok });
   return ok;
 }
-const modelFor = async (start: LonLat, w: Weights, gravel: Gravel) => buildCustomModel(w, gravel, await isScored(engineFor(start)));
+const modelFor = async (start: LonLat, w: Weights, gravel: Gravel) => {
+  const model = buildCustomModel(w, gravel, await isScored(await engineFor(start)));
+  if (access.getStore()?.bypassTowns) model.priority.push(...TOWN_RULES);
+  return model;
+};
 
 export type LonLat = [number, number];
 export type Target = { km?: number; hours?: number };
@@ -74,11 +152,11 @@ const noRough = new Set<string>();
 async function ghRoute(points: LonLat[], customModel: { rough?: boolean } & object, heading?: number): Promise<Attempt> {
   let res: Response;
   const { rough, ...model } = customModel;
-  const engine = engineFor(points[0]);
+  const engine = await engineFor(points[0]);
   const profile = rough && !noRough.has(engine) ? 'moto_rough' : 'moto';
-  const scored = await isScored(engineFor(points[0]));
+  const scored = await isScored(engine);
   try {
-    res = await fetch(`${engineFor(points[0])}/route`, {
+    res = await fetch(`${engine}/route`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(25000),
@@ -211,6 +289,16 @@ async function ghRoute(points: LonLat[], customModel: { rough?: boolean } & obje
 // out. If the route does that around `via`, return the junction where the
 // detour starts, so the via point can be moved there. Otherwise null.
 function spurBase(coords: LonLat[], via: LonLat): LonLat | null {
+  return spur(coords, via)?.base ?? null;
+}
+
+// How many km the route rides down a road to `via` only to come straight back
+// on it; 0 when it passes through.
+export function spurKm(coords: LonLat[], via: LonLat): number {
+  return spur(coords, via)?.km ?? 0;
+}
+
+function spur(coords: LonLat[], via: LonLat): { base: LonLat; km: number } | null {
   let k = -1;
   let best = 0.05; // the route passes through its via points, so this is near zero
   for (let n = 1; n < coords.length - 1; n++) {
@@ -272,7 +360,7 @@ function spurBase(coords: LonLat[], via: LonLat): LonLat | null {
       gone += haversineKm(coords[n], coords[n + dir]);
     }
   }
-  return lengthKm > 0.15 ? base : null;
+  return lengthKm > 0.15 && base ? { base, km: lengthKm } : null;
 }
 
 export async function routeAtoB(start: LonLat, end: LonLat, w: Weights, gravel: Gravel, heading?: number) {

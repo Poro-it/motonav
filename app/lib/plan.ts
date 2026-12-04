@@ -5,7 +5,7 @@ import { TOTAL, type Gravel, type Weights } from './model';
 import { bearing, measure, pointAt, snap, viaThrough } from './nav';
 import { IRON_MAX, IRON_MAX_GAP_KM, IRON_MIN, IRON_OVER, ironPlan, ironRide, type IronPlan } from './ironbutt';
 import { fuelStations, planFuel, poisAlong, type FuelPlan, type Poi } from './pois';
-import { routeAtoB, routeLoopThrough, routeOutbound, routeRoundTrip, routeTrack, routeVia, type LonLat, type RouteResult } from './routing';
+import { bypassTowns, mapClosedAt, spurKm, withMapAccess, routeAtoB, routeLoopThrough, routeOutbound, routeRoundTrip, routeTrack, routeVia, type LonLat, type RouteResult } from './routing';
 
 // A stop the rider added to the route; `alongKm` is where the route reaches it.
 export type RouteStop = { name: string; kind: string; lon: number; lat: number; alongKm: number };
@@ -59,7 +59,20 @@ function withStops(route: RouteResult, bike: any, fills: LonLat[], stops: Omit<R
   };
 }
 
-export async function planRoute(body: any): Promise<PlanOutcome> {
+// `allMaps`: the rider may use the regions that are on the server but not
+// open to everyone yet.
+export async function planRoute(body: any, allMaps = false): Promise<PlanOutcome> {
+  return withMapAccess(allMaps, async () => {
+    const first = Array.isArray(body?.track) ? body.track[0] : body?.start;
+    const points = [first, body?.end].filter((p) => Array.isArray(p) && p.length === 2 && p.every((v: unknown) => typeof v === 'number' && Number.isFinite(v)));
+    for (const p of points) {
+      if (await mapClosedAt(p as LonLat)) return { error: 'Sweden, Norway and Denmark are not open yet', status: 403 };
+    }
+    return plan(body);
+  });
+}
+
+async function plan(body: any): Promise<PlanOutcome> {
   const w = body?.weights ?? {};
   const weights: Weights = {
     fast: num(w.fast, 0, TOTAL) ?? 0,
@@ -136,6 +149,7 @@ export async function planRoute(body: any): Promise<PlanOutcome> {
   const via: LonLat[] = Array.isArray(body?.via) ? body.via.filter(isPoint).slice(0, MAX_VIA) : [];
   // An Iron Butt ride is planned out and back on fast roads from the start.
   const iron = ironRide(body?.ironbutt);
+  if (iron && body?.throughTowns !== true) bypassTowns(); // `throughTowns` is for comparing plans in tests
   // With a destination it is ridden one way, A to B; without, out and home again.
   const ironOneWay = !!iron && body.mode === 'ab';
   const round = body.mode === 'round' || (!!iron && !ironOneWay);
@@ -243,11 +257,19 @@ export async function planRoute(body: any): Promise<PlanOutcome> {
       // `sideKm` the way back is pulled that far to one side at a third and
       // two thirds of the way, so it comes home on other roads.
       type Ride = { route: RouteResult; turns: Omit<RouteStop, 'alongKm'>[]; fills: LonLat[]; loop: boolean; first: number };
+      // A station inside a town: the first one the road reaches on the way in
+      // (within 8 km before it) does the same job without riding to the
+      // centre and back. Narva is the case: a station stands at its edge.
+      const edgeOf = (st: Poi, onRoad: Poi[]) =>
+        st.town ? (onRoad.filter((x) => x.town && x.offKm <= 0.5 && x.alongKm <= st.alongKm && st.alongKm - x.alongKm <= 8).sort((a, b) => a.alongKm - b.alongKm)[0] ?? st) : st;
+      const edge = (st: Poi | undefined) => st && edgeOf(st, fuelOn);
       const build = async (turnKm: number, side: number, sideKm: number): Promise<Ride | null> => {
         const want = Math.min(fromKm + turnKm, outKm);
         // up north stations are sparse: one up to 3 km off the road will do
-        const near = (list: Poi[], reach = 30) => list.filter((x) => Math.abs(x.alongKm - want) <= reach).sort((a, b) => Math.abs(a.alongKm - want) - Math.abs(b.alongKm - want))[0];
-        const station = near(fuelOn) ?? near(fuelAll) ?? near(fuelAll, 70);
+        // a station out of town beats a nearer one in town, by up to 15 km
+        const far = (x: Poi) => Math.abs(x.alongKm - want) + (x.town ? 15 : 0);
+        const near = (list: Poi[], reach = 30) => list.filter((x) => Math.abs(x.alongKm - want) <= reach).sort((a, b) => far(a) - far(b))[0];
+        const station = edge(near(fuelOn)) ?? near(fuelAll) ?? near(fuelAll, 70);
         const spot: LonLat = station ? [station.lon, station.lat] : pointAt(out.coords, outAlong, want).point;
         const at = station?.alongKm ?? want;
         const mids = sideKm ? [2 / 3, 1 / 3].map((f) => aside(pointAt(out.coords, outAlong, fromKm + (at - fromKm) * f).point, sideKm, heading + 90 * side)) : [];
@@ -277,7 +299,7 @@ export async function planRoute(body: any): Promise<PlanOutcome> {
       // for one that cuts it shorter or takes it further.
       const loopRides = async (want: 'east' | 'west' | 'any'): Promise<Ride[]> => {
         const kx = 111.32 * Math.cos((base[1] * Math.PI) / 180);
-        type Anchor = { lon: number; lat: number; name: string; x: number; y: number };
+        type Anchor = { lon: number; lat: number; name: string; town: boolean; x: number; y: number };
         const CELLKM = 85;
         const cells = new Map<string, Anchor & { miss: number }>();
         for (const st of fuelStations()) {
@@ -356,6 +378,24 @@ export async function planRoute(body: any): Promise<PlanOutcome> {
           // not reach (an island, over a border) would be a receipt nobody can get
           const along = measure(r.coords);
           if (via.some((v) => (snap(r.coords, along, v, 0, Infinity)?.offM ?? 1e9) > 400)) return null;
+          // nor a corner at the end of a road: the ride would go down it and
+          // straight back the same way (a border station, for one)
+          if (via.some((v) => spurKm(r.coords, v) > 8)) return null;
+          // a corner inside a town moves to the station at the town's edge, when the route passes one
+          const onRoad = poisAlong(r.coords).filter((x) => x.kind === 'fuel');
+          const moved = pts.map((p) => {
+            if (!p.town) return p;
+            const at = snap(r.coords, along, [p.lon, p.lat], 0, Infinity)?.alongKm ?? 0;
+            const e = edgeOf({ kind: 'fuel', name: p.name, lon: p.lon, lat: p.lat, alongKm: at, offKm: 0, town: true }, onRoad);
+            return e.lon === p.lon && e.lat === p.lat ? p : { ...p, lon: e.lon, lat: e.lat, name: e.name };
+          });
+          if (moved.some((p, n) => p !== pts[n])) {
+            const via2 = moved.map((p) => [p.lon, p.lat] as LonLat);
+            const all2: LonLat[] = [...(origin ? [body.start as LonLat] : []), base, ...via2, base];
+            const r2 = await routeVia(all2, weights, gravel, undefined, all2.slice(1)).catch(() => null);
+            if (r2 && r2.hours <= r.hours + 0.05)
+              return { route: r2, turns: moved.map((p) => ({ name: TURN + (p.name || 'fuel station'), kind: 'fuel', lon: p.lon, lat: p.lat })), fills: via2, loop: true, first: firstLeg(pts[0]) };
+          }
           return { route: r, turns: pts.map((p) => ({ name: TURN + (p.name || 'fuel station'), kind: 'fuel', lon: p.lon, lat: p.lat })), fills: via, loop: true, first: firstLeg(pts[0]) };
         };
         const fitLoop = async (seedCand: Cand): Promise<Ride | null> => {
@@ -401,7 +441,14 @@ export async function planRoute(body: any): Promise<PlanOutcome> {
       // repeated road weighs as much as an hour.
       const cost = (c: Ride) => c.route.hours + c.route.repeatedKm / 100;
       shapes.sort((a, b) => cost(a) - cost(b));
-      const pick = shapes[Math.floor(seed / 2) % Math.min(3, shapes.length)];
+      // "Another" steps through the three best, but only through rides that
+      // can fit the limit: the riding time plus 12 minutes a receipt stop and
+      // a meal break every 7 hours. If none fits, the best one is shown with
+      // its warning.
+      const clock = (c: Ride) => c.route.hours + 0.2 * (c.turns.length + Math.floor(c.route.km / 480)) + Math.floor(c.route.hours / 7) / 3;
+      const fitting = shapes.filter((c) => clock(c) <= iron.hours);
+      const offer = fitting.length ? fitting : [shapes[0]];
+      const pick = offer[Math.floor(seed / 2) % Math.min(3, offer.length)];
       if (origin) stops.push(origin);
       stops.push(...pick.turns);
       userFills.push(...pick.fills);

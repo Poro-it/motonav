@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { searchPlaces } from '@/lib/places';
-import { rider } from '@/lib/session';
+import { authOn, rider } from '@/lib/session';
 
 // Town and village search from our own map data. The app shows these at
 // once and adds the outside address search underneath when that answers.
@@ -13,5 +13,6 @@ export async function GET(req: Request) {
   const lon = Number(q.get('lon'));
   const near: [number, number] | null =
     q.has('lat') && q.has('lon') && Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? [lon, lat] : null;
-  return NextResponse.json(searchPlaces(query, near, 5));
+  // towns of the countries not open yet show only to admins
+  return NextResponse.json(searchPlaces(query, near, 5, user.admin || !authOn()));
 }
