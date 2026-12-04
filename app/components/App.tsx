@@ -87,6 +87,9 @@ const groupOf = (kind: string) => GROUPS.find((g) => g.kinds.includes(kind))?.ke
 
 // Sami's bike is the default: 600 km is the low end of what a tank gives, and
 // the reserve keeps the plan well short of empty.
+type MapKind = 'map' | 'height' | 'sat';
+const MAP_KINDS: MapKind[] = ['map', 'height', 'sat'];
+const MAP_KIND_LABEL = { map: 'map', height: 'map with heights', sat: 'aerial photos' };
 const DEFAULT_BIKE: Bike = { id: 'gsa', name: 'BMW R 1250 GS Adventure', rangeKm: 600, fastRangeKm: null, reservePct: 20, gravel: false, cursor: 'adventure' };
 // Fuel chains a rider can prefer (bonus card). Matched against station names.
 const FUEL_BRANDS = ['Circle K', 'Neste', 'Alexela', 'Olerex', 'Terminal', 'Jetoil', 'Hepa', 'Krooning', 'ABC', 'St1', 'Teboil', 'SEO', 'Shell', 'Gulf'];
@@ -1036,8 +1039,44 @@ export default function App() {
   // Estonia's come straight from the Land Board's open tiles; Finland's pass
   // through our server, which holds the Land Survey's key (only when it has one).
   // The photos go under the map's borders and names, so those stay readable.
-  const [sat, setSat] = useState<boolean>(() => readStored('motonav.sat', { on: false }).on === true);
+  // What the map is drawn from: the plain map, the same with the land's
+  // shape shaded in, or aerial photos. One side button steps through them.
+  const [mapKind, setMapKind] = useState<MapKind>(() => {
+    const kind = readStored('motonav.mapKind', { kind: '' }).kind;
+    if (MAP_KINDS.includes(kind as MapKind)) return kind as MapKind;
+    return readStored('motonav.sat', { on: false }).on === true ? 'sat' : 'map'; // the switch this button replaced
+  });
+  const sat = mapKind === 'sat';
   const satFi = me?.satFi === true;
+  const nextMapKind = () => {
+    const kind = MAP_KINDS[(MAP_KINDS.indexOf(mapKind) + 1) % MAP_KINDS.length];
+    setMapKind(kind);
+    store('motonav.mapKind', { kind });
+    if (!riding) setMessage(kind === 'sat' ? `Aerial photos (${satFi ? 'Finland and Estonia' : 'Estonia only for now'})` : kind === 'height' ? 'Map with the shape of the land' : 'Map');
+  };
+  // The shape of the land, shaded, under the roads.
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !mapReady) return;
+    const on = mapKind === 'height';
+    if (on && !m.getSource('height')) {
+      m.addSource('height', {
+        type: 'raster-dem',
+        tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+        encoding: 'terrarium',
+        tileSize: 256,
+        maxzoom: 13,
+        attribution: 'Height data: Mapzen Terrain Tiles, EU-DEM and others',
+      });
+      m.addLayer(
+        { id: 'height', type: 'hillshade', source: 'height', paint: { 'hillshade-exaggeration': 1, 'hillshade-shadow-color': '#3d4b3f', 'hillshade-highlight-color': '#ffffff', 'hillshade-accent-color': '#5a6b5c' } },
+        m.getLayer('tunnel_motorway_link_casing') ? 'tunnel_motorway_link_casing' : m.getLayer('boundary_3') ? 'boundary_3' : 'scenery',
+      );
+    } else if (!on && m.getSource('height')) {
+      m.removeLayer('height');
+      m.removeSource('height');
+    }
+  }, [mapKind, mapReady]);
   useEffect(() => {
     const m = map.current;
     if (!m || !mapReady) return;
@@ -1427,6 +1466,18 @@ export default function App() {
       <div ref={mapEl} className="map" />
 
       <div className={`side-toggles ${riding ? 'riding' : ''}`} aria-label="Show along the route">
+        <button
+          className={mapKind === 'map' ? '' : 'on'}
+          onClick={nextMapKind}
+          aria-label={`Map view: ${MAP_KIND_LABEL[mapKind]}. Tap for the next one.`}
+          title={`Map view: ${MAP_KIND_LABEL[mapKind]}`}
+        >
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round">
+            <path d="M12 3l9 5-9 5-9-5z" />
+            <path d="M3 12l9 5 9-5" />
+            <path d="M3 16l9 5 9-5" />
+          </svg>
+        </button>
         {GROUPS.map((g) => (
           <button
             key={g.key}
@@ -2236,17 +2287,6 @@ export default function App() {
               </div>
             )}
 
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={sat}
-                onChange={(e) => {
-                  setSat(e.target.checked);
-                  store('motonav.sat', { on: e.target.checked });
-                }}
-              />
-              <span>Aerial photos on the map ({satFi ? 'Finland and Estonia' : 'Estonia'})</span>
-            </label>
             <label className="toggle">
               <input type="checkbox" checked={gravel} onChange={(e) => setGravel(e.target.checked)} />
               <span>Gravel roads allowed</span>
