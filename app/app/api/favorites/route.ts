@@ -85,6 +85,8 @@ export async function POST(req: Request) {
                 ...(Number.isInteger(x.exit) && x.exit > 0 && x.exit < 20 ? { exit: x.exit } : {}),
               }))
           : [],
+        ...(r.exact === true ? { exact: true } : {}),
+        ...(r.imported === true || r.exact === true ? { imported: true } : {}),
         // The plan of an Iron Butt ride: receipt stops with their planned times.
         ...(ironRide(r.ironbutt?.id) && Array.isArray(r.ironbutt.receipts)
           ? {

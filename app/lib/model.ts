@@ -11,11 +11,15 @@ const GRAVEL =
   'surface == GRAVEL || surface == FINE_GRAVEL || surface == COMPACTED || surface == UNPAVED || ' +
   'surface == DIRT || surface == GROUND || surface == GRASS || surface == SAND || road_class == TRACK';
 
+// Gravel off, gravel on, or gravel with the rough forest tracks too
+// (OpenStreetMap tracktype grade4 and grade5: soft, rutted, often grass).
+export type Gravel = boolean | 'rough';
+
 const mul = (strength: number, share: number) => Math.max(0.05, 1 - strength * share).toFixed(2);
 
 // `scored` says whether the engine's map carries scenery scores; a model
 // that names a value the map lacks is refused.
-export function buildCustomModel(w: Weights, gravel: boolean, scored = false) {
+export function buildCustomModel(w: Weights, gravel: Gravel, scored = false) {
   const curvy = Math.min(1, Math.max(0, w.curvy / TOTAL));
   const scenery = scored ? Math.min(1, Math.max(0, w.scenery / TOTAL)) : 0;
   const priority: Record<string, string>[] = [];
@@ -52,7 +56,9 @@ export function buildCustomModel(w: Weights, gravel: boolean, scored = false) {
     priority.push({ if: 'road_class == MOTORWAY || road_class == TRUNK || road_class == PRIMARY', multiply_by: mul(0.6, scenery) });
   }
   if (!gravel) priority.push({ if: GRAVEL, multiply_by: '0.05' });
-  return { priority };
+  // `rough` is not part of the engine's model: it tells lib/routing.ts to ask
+  // for the profile that has the rough tracks open (routing/moto_rough.json).
+  return { priority, ...(gravel === 'rough' ? { rough: true } : {}) };
 }
 
 // Move one slider; the other active sliders give or take points in proportion

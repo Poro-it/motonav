@@ -33,6 +33,10 @@ export type SavedRoute = {
     roads?: { ref: string; km: number }[];
     steps?: Step[]; // turns for navigation; routes saved before 2026-12-02 have none
     ironbutt?: IronPlan; // the receipt stops and schedule of an Iron Butt ride
+    exact?: boolean; // an imported track kept as drawn: ridden without rerouting
+    // Made from a file the rider imported. Such a line may be someone else's
+    // work (a trail's download terms, for one): it must never be shared on.
+    imported?: boolean;
   };
 };
 

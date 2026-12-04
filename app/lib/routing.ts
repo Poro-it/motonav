@@ -1,4 +1,4 @@
-import { buildCustomModel, type Weights } from './model';
+import { buildCustomModel, type Gravel, type Weights } from './model';
 import { nearestGoodRoad } from './goodRoads';
 
 // One routing engine per loaded region, until the regions are merged into one
@@ -23,7 +23,7 @@ async function isScored(engine: string): Promise<boolean> {
   scoredCache.set(engine, { at: Date.now(), ok });
   return ok;
 }
-const modelFor = async (start: LonLat, w: Weights, gravel: boolean) => buildCustomModel(w, gravel, await isScored(engineFor(start)));
+const modelFor = async (start: LonLat, w: Weights, gravel: Gravel) => buildCustomModel(w, gravel, await isScored(engineFor(start)));
 
 export type LonLat = [number, number];
 export type Target = { km?: number; hours?: number };
@@ -68,8 +68,14 @@ function offset(p: LonLat, km: number, bearingDeg: number): LonLat {
   ];
 }
 
-async function ghRoute(points: LonLat[], customModel: object, heading?: number): Promise<Attempt> {
+// Engines whose map was built before the rough-track profile existed.
+const noRough = new Set<string>();
+
+async function ghRoute(points: LonLat[], customModel: { rough?: boolean } & object, heading?: number): Promise<Attempt> {
   let res: Response;
+  const { rough, ...model } = customModel;
+  const engine = engineFor(points[0]);
+  const profile = rough && !noRough.has(engine) ? 'moto_rough' : 'moto';
   const scored = await isScored(engineFor(points[0]));
   try {
     res = await fetch(`${engineFor(points[0])}/route`, {
@@ -77,7 +83,7 @@ async function ghRoute(points: LonLat[], customModel: object, heading?: number):
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(25000),
       body: JSON.stringify({
-        profile: 'moto',
+        profile,
         points,
         points_encoded: false,
         instructions: true,
@@ -86,13 +92,17 @@ async function ghRoute(points: LonLat[], customModel: object, heading?: number):
         // The way the rider is moving, so a reroute does not start with a U-turn.
         ...(heading != null ? { headings: [heading], heading_penalty: 120 } : {}),
         details: ['edge_id', 'street_ref', 'max_length', ...(scored ? ['max_height'] : [])],
-        custom_model: customModel,
+        custom_model: model,
       }),
     });
   } catch {
     throw new Error('ROUTING_DOWN');
   }
   const data = await res.json().catch(() => null);
+  if (profile === 'moto_rough' && res.status === 400 && /profile/i.test(data?.message ?? '') && !data?.paths) {
+    noRough.add(engine); // an older map: ride without the rough tracks
+    return ghRoute(points, model, heading);
+  }
   const path = data?.paths?.[0];
   if (!res.ok || !path) {
     // Usually a point with no road near it: sea, or outside the loaded map.
@@ -265,7 +275,7 @@ function spurBase(coords: LonLat[], via: LonLat): LonLat | null {
   return lengthKm > 0.15 ? base : null;
 }
 
-export async function routeAtoB(start: LonLat, end: LonLat, w: Weights, gravel: boolean, heading?: number) {
+export async function routeAtoB(start: LonLat, end: LonLat, w: Weights, gravel: Gravel, heading?: number) {
   return (await ghRoute([start, end], await modelFor(start, w, gravel), heading)).route;
 }
 
@@ -274,7 +284,7 @@ export async function routeAtoB(start: LonLat, end: LonLat, w: Weights, gravel: 
 // right. The other points only hold the route's shape, and one of those can
 // make the route ride down a road and straight back; such a point is moved
 // back to the junction where that stub starts.
-export async function routeVia(points: LonLat[], w: Weights, gravel: boolean, heading?: number, stops: LonLat[] = []) {
+export async function routeVia(points: LonLat[], w: Weights, gravel: Gravel, heading?: number, stops: LonLat[] = []) {
   const model = await modelFor(points[0], w, gravel);
   let pts = points;
   let found = await ghRoute(pts, model, heading);
@@ -300,7 +310,7 @@ export async function routeVia(points: LonLat[], w: Weights, gravel: boolean, he
 
 // One try at a route through `points`; when a point has no road near it (sea,
 // outside the map) `unsnapped` says which, so the caller can move it.
-export async function tryVia(points: LonLat[], w: Weights, gravel: boolean): Promise<{ route: RouteResult | null; unsnapped: number | null }> {
+export async function tryVia(points: LonLat[], w: Weights, gravel: Gravel): Promise<{ route: RouteResult | null; unsnapped: number | null }> {
   const a = await ghRoute(points, await modelFor(points[0], w, gravel));
   return a.route ? { route: a.route, unsnapped: null } : { route: null, unsnapped: a.unsnapped };
 }
@@ -309,7 +319,7 @@ export async function tryVia(points: LonLat[], w: Weights, gravel: boolean): Pro
 // same way. Tries twelve compass directions, stretches each toward the
 // wanted length, and keeps the quickest ones that are long enough. The
 // caller picks the turnaround place near the far end and routes there and back.
-export async function routeOutbound(start: LonLat, totalKm: number, w: Weights, gravel: boolean, seed: number): Promise<RouteResult | null> {
+export async function routeOutbound(start: LonLat, totalKm: number, w: Weights, gravel: Gravel, seed: number): Promise<RouteResult | null> {
   const model = await modelFor(start, w, gravel);
   const half = (totalKm / 2) * 1.02; // a little long, so there is a place to turn past the half-way mark
   // A far point can land where there is no road (wilderness, sea): then a
@@ -357,7 +367,7 @@ export async function routeRoundTrip(
   start: LonLat,
   target: Target,
   w: Weights,
-  gravel: boolean,
+  gravel: Gravel,
   seed: number,
 ): Promise<RouteResult | null> {
   const model = await modelFor(start, w, gravel);
@@ -379,7 +389,7 @@ export async function routeRoundTrip(
     const reach = Math.min(radiusKm * 0.5, 20);
     const via = [1, 2, 3].map((i) => {
       const p = offset(centre, radiusKm, heading + 180 + turn * i);
-      return (w.curvy >= 200 && nearestGoodRoad(p, reach, gravel)) || p;
+      return (w.curvy >= 200 && nearestGoodRoad(p, reach, !!gravel)) || p;
     });
     let found: { route: RouteResult; snapped: LonLat[] } | null = null;
     for (let attempt = 0; attempt < 4 && !found; attempt++) {
@@ -475,7 +485,8 @@ export async function routeRoundTrip(
 // order, gravel allowed, so the result holds the track's line and gets turn
 // instructions. A point with no road near it on our map (a footpath, a ford,
 // a stretch outside the map) is dropped and the route bridges the gap.
-export async function routeTrack(track: LonLat[]): Promise<RouteResult | null> {
+export async function routeTrack(track: LonLat[], rough = false): Promise<RouteResult | null> {
+  const gravel: Gravel = rough ? 'rough' : true;
   const along = [0];
   for (let i = 1; i < track.length; i++) along.push(along[i - 1] + haversineKm(track[i - 1], track[i]));
   const total = along[along.length - 1];
@@ -489,10 +500,10 @@ export async function routeTrack(track: LonLat[]): Promise<RouteResult | null> {
   }
   pts = pts.filter((p, n) => n === 0 || haversineKm(p, pts[n - 1]) > 0.05);
   const w: Weights = { fast: 1000, curvy: 0, scenery: 0, sights: 0 };
-  const model = await modelFor(pts[0], w, true);
+  const model = await modelFor(pts[0], w, gravel);
   for (let attempt = 0; attempt < 25 && pts.length >= 2; attempt++) {
     const found = await ghRoute(pts, model);
-    if (found.route) return (await routeVia(pts, w, true).catch(() => null)) ?? found.route;
+    if (found.route) return (await routeVia(pts, w, gravel).catch(() => null)) ?? found.route;
     if (found.unsnapped == null) return null;
     pts.splice(found.unsnapped, 1);
   }

@@ -1,5 +1,7 @@
 // Base motorcycle model: what is legal and how fast it really is.
 // Preferences (curvy, scenery, sights, gravel) are added per request.
+// Rough tracks (tracktype grade4 and grade5) are shut here; moto_rough.json is
+// the same model with them open, for riders who ask for them.
 {
   "distance_influence": 15,
   "priority": [

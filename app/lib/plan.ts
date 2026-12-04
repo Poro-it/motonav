@@ -1,7 +1,7 @@
 // One entry point for planning a route, shared by the app's API and the MCP:
 // checks the input, routes it, then adds the stops and the fuel plan.
 import { planningRange } from './bike';
-import { TOTAL, type Weights } from './model';
+import { TOTAL, type Gravel, type Weights } from './model';
 import { bearing, measure, pointAt, snap, viaThrough } from './nav';
 import { IRON_MAX, IRON_MAX_GAP_KM, IRON_MIN, IRON_OVER, ironPlan, ironRide, type IronPlan } from './ironbutt';
 import { fuelStations, planFuel, poisAlong, type FuelPlan, type Poi } from './pois';
@@ -10,7 +10,7 @@ import { routeAtoB, routeOutbound, routeRoundTrip, routeTrack, routeVia, type Lo
 // A stop the rider added to the route; `alongKm` is where the route reaches it.
 export type RouteStop = { name: string; kind: string; lon: number; lat: number; alongKm: number };
 // `followedPct`: for a route made from an imported track, how much of the track the roads could follow.
-export type PlannedRoute = RouteResult & { pois: Poi[]; fuel: FuelPlan & { planKm: number }; stops: RouteStop[]; ironbutt?: IronPlan; followedPct?: number };
+export type PlannedRoute = RouteResult & { pois: Poi[]; fuel: FuelPlan & { planKm: number }; stops: RouteStop[]; ironbutt?: IronPlan; followedPct?: number; exact?: boolean };
 export type PlanOutcome = { route: PlannedRoute } | { error: string; status: number };
 
 export const isPoint = (p: unknown): p is LonLat =>
@@ -26,6 +26,7 @@ export const num = (v: unknown, min: number, max: number) =>
 const MAX_VIA = 30;
 export const MAX_TRACK_KM = 600;
 const MAX_TRACK_POINTS = 60000;
+const EXACT_KMH = 40; // ride time on a track taken as drawn
 const kmBetween = (a: LonLat, b: LonLat) => Math.hypot((b[0] - a[0]) * 111.32 * Math.cos((a[1] * Math.PI) / 180), (b[1] - a[1]) * 110.57);
 const MAX_STOPS = 10;
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -66,7 +67,8 @@ export async function planRoute(body: any): Promise<PlanOutcome> {
     curvy: num(w.curvy, 0, TOTAL) ?? 0,
     sights: num(w.sights, 0, TOTAL) ?? 0,
   };
-  const gravel = body?.gravel === true;
+  // `rough` adds the grade 4 and 5 forest tracks; it only counts with gravel on.
+  const gravel: Gravel = body?.gravel === true ? (body?.rough === true ? 'rough' : true) : false;
 
   // An imported track (GPX): the roads are made to follow its line.
   if (Array.isArray(body?.track)) {
@@ -75,9 +77,37 @@ export async function planRoute(body: any): Promise<PlanOutcome> {
     let lengthKm = 0;
     for (let i = 1; i < track.length; i++) lengthKm += kmBetween(track[i - 1], track[i]);
     if (lengthKm > MAX_TRACK_KM * 1.05) return { error: `A track is followed ${MAX_TRACK_KM} km at a time`, status: 400 };
+    // "As drawn": the line of the file is the route, off the road map too.
+    // No roads are asked, so there are no turns to call and no road speeds:
+    // time is counted at EXACT_KMH.
+    if (body?.exact === true) {
+      const bbox: [number, number, number, number] = [180, 90, -180, -90];
+      for (const p of track) {
+        bbox[0] = Math.min(bbox[0], p[0]);
+        bbox[1] = Math.min(bbox[1], p[1]);
+        bbox[2] = Math.max(bbox[2], p[0]);
+        bbox[3] = Math.max(bbox[3], p[1]);
+      }
+      const km = Math.round(lengthKm * 10) / 10;
+      const asDrawn: RouteResult = {
+        coords: track,
+        km,
+        hours: lengthKm / EXACT_KMH,
+        repeatedKm: 0,
+        bbox,
+        roads: [],
+        kmByDigits: [km, 0, 0, 0, 0],
+        scenery: null,
+        steps: [
+          { at: 0, sign: 0, name: '', ref: '' },
+          { at: track.length - 1, sign: 4, name: '', ref: '' },
+        ],
+      };
+      return { route: { ...withStops(asDrawn, body.bike, [], []), followedPct: 100, exact: true } };
+    }
     let found: RouteResult | null;
     try {
-      found = await routeTrack(track);
+      found = await routeTrack(track, body?.rough === true);
     } catch {
       return { error: 'Routing engine is not running', status: 503 };
     }

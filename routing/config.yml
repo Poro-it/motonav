@@ -11,12 +11,18 @@ graphhopper:
         vehicle_types: [motorcycle, motor_vehicle]
         u_turn_costs: 60
       custom_model_files: [moto.json]
+    - name: moto_rough
+      turn_costs:
+        vehicle_types: [motorcycle, motor_vehicle]
+        u_turn_costs: 60
+      custom_model_files: [moto_rough.json]
 
   # No CH: every request carries its own slider weights, so we need the
   # flexible mode, sped up with landmarks.
   profiles_ch: []
   profiles_lm:
     - profile: moto
+    - profile: moto_rough
 
   graph.encoded_values: >-
     car_access, car_average_speed, road_access, road_class, road_environment,

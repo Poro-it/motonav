@@ -31,6 +31,7 @@ export type RideRoute = {
   km: number;
   hours: number;
   steps?: Step[];
+  exact?: boolean; // an imported track taken as drawn: never replaced by a road route
   pois?: Stop[];
   fuel?: { stops: (Stop & { sinceLastKm?: number })[]; warning?: string | null; planKm?: number };
 };
@@ -86,7 +87,7 @@ export function useRide(opts: {
   simulated: boolean;
   kinds: string[]; // stop kinds switched on, as on the map
   // weights, gravel and bike for a reroute
-  settings: () => { weights: unknown; gravel: boolean; bike: { rangeKm: number; reservePct: number; fastRangeKm?: number | null; cursor?: string; brands?: string[] } };
+  settings: () => { weights: unknown; gravel: boolean; rough?: boolean; bike: { rangeKm: number; reservePct: number; fastRangeKm?: number | null; cursor?: string; brands?: string[] } };
 }) {
   const o = useRef(opts);
   o.current = opts;
@@ -264,6 +265,7 @@ export function useRide(opts: {
           end: s.coords[s.coords.length - 1],
           weights: set.weights,
           gravel: set.gravel,
+          rough: set.rough === true,
           bike: { ...set.bike, usedKm: s.usedKm },
           ...(heading != null ? { heading } : {}),
         }),
@@ -342,24 +344,30 @@ export function useRide(opts: {
       s.note = '';
       s.noNet = 0;
       s.told.delete('nonet');
+      s.told.delete('offtrack');
     } else {
       s.offCount++;
       if (!s.offSince) s.offSince = now;
+      // A track taken as drawn is never swapped for a road route: the rider
+      // is pointed back to the line instead.
+      const exact = route.exact === true;
+      const away = s.offCount >= 3 && now - s.offSince > 4000;
       // Without a connection a new route cannot be had: ask again once a
       // minute, quietly, and meanwhile point the way back to the route.
-      if (s.offCount >= 3 && now - s.offSince > 4000 && !s.rerouting) {
+      if (!exact && away && !s.rerouting) {
         if (navigator.onLine === false) s.noNet ||= 1;
         else if (now - s.lastReroute > (s.noNet ? 60000 : 12000)) void reroute(p, speedMs > 2 ? heading : null);
       }
-      if (s.noNet) {
+      if (s.noNet || (exact && away)) {
         const back = snap(s.coords, s.along, p, s.fromKm, s.along[s.along.length - 1]);
         if (back) {
           const rel = ((bearing(p, back.point) - (heading ?? s.lastBearing) + 540) % 360) - 180;
           const side = Math.abs(rel) < 30 ? 'ahead' : Math.abs(rel) > 150 ? 'behind you' : rel > 0 ? 'to your right' : 'to your left';
-          s.note = `No connection. The route is ${shownDistance(back.offM)} ${side}.`;
-          if (!s.told.has('nonet')) {
-            s.told.add('nonet');
-            say('No connection. Follow the map back to the route.', true);
+          s.note = exact ? `The track is ${shownDistance(back.offM)} ${side}.` : `No connection. The route is ${shownDistance(back.offM)} ${side}.`;
+          const key = exact ? 'offtrack' : 'nonet';
+          if (!s.told.has(key)) {
+            s.told.add(key);
+            say(exact ? 'Off the track. Follow the map back to it.' : 'No connection. Follow the map back to the route.', true);
           }
         }
       }

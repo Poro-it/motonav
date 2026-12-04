@@ -27,6 +27,8 @@ type Route = {
   fuel?: { stops: (Poi & { sinceLastKm: number })[]; warning: string | null; planKm: number };
   ironbutt?: IronPlan;
   followedPct?: number; // made from an imported track: how much of it the roads follow
+  exact?: boolean; // the imported track itself, as drawn, not put on roads
+  imported?: boolean; // a saved route that came from an imported file
 };
 // One line of the Iron Butt ride log: what the certificate application asks for at each stop.
 type LogEntry = { at: string; zone: string; place: string; lat: number; lon: number; routeKm: number; odometer: number | null; ride: string };
@@ -311,6 +313,8 @@ export default function App() {
     const list = storedBikes();
     return (list.find((b) => b.id === readStored('motonav.bikeId', { id: '' }).id) ?? list[0]).gravel;
   });
+  // Rough forest tracks (grade 4 and 5) as well as gravel roads: off until the rider asks.
+  const [rough, setRough] = useState<boolean>(() => readStored('motonav.rough', { on: false }).on === true);
   const [show, setShow] = useState<string[]>(() => readStored('motonav.show', ['fuel', 'fire', 'sights', 'camera']));
   const [poi, setPoi] = useState<Poi | null>(null);
   // Roads coloured by scenery score: for judging and tuning the scoring.
@@ -397,8 +401,8 @@ export default function App() {
   const baseRoute = useRef<Route | null>(null);
 
   // --- the ride ---
-  const settingsRef = useRef({ weights, gravel, bike, brands });
-  settingsRef.current = { weights, gravel, bike, brands };
+  const settingsRef = useRef({ weights, gravel, rough, bike, brands });
+  settingsRef.current = { weights, gravel, rough, bike, brands };
   const ride = useRide({
     map,
     route,
@@ -412,7 +416,7 @@ export default function App() {
     kinds: GROUPS.filter((g) => show.includes(g.key)).flatMap((g) => g.kinds),
     settings: () => {
       const s = settingsRef.current;
-      return { weights: s.weights, gravel: s.gravel, bike: { rangeKm: s.bike.rangeKm, fastRangeKm: s.bike.fastRangeKm, reservePct: s.bike.reservePct, cursor: s.bike.cursor, brands: s.brands } };
+      return { weights: s.weights, gravel: s.gravel, rough: s.gravel && s.rough, bike: { rangeKm: s.bike.rangeKm, fastRangeKm: s.bike.fastRangeKm, reservePct: s.bike.reservePct, cursor: s.bike.cursor, brands: s.brands } };
     },
   });
   const riding = !!ride.view;
@@ -735,6 +739,7 @@ export default function App() {
             end: end?.point,
             weights,
             gravel,
+            rough: gravel && rough,
             target: targetBy === 'hours' ? { hours } : { km },
             seed,
             bike: { rangeKm: bike.rangeKm, fastRangeKm: bike.fastRangeKm, reservePct: bike.reservePct, brands },
@@ -765,7 +770,7 @@ export default function App() {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [mode, start, end, weights, gravel, targetBy, hours, km, seed, bike.rangeKm, bike.fastRangeKm, bike.reservePct, brands, iron, ironStation, ironShape]);
+  }, [mode, start, end, weights, gravel, rough, targetBy, hours, km, seed, bike.rangeKm, bike.fastRangeKm, bike.reservePct, brands, iron, ironStation, ironShape]);
 
   // --- draw the route ---
   useEffect(() => {
@@ -855,6 +860,7 @@ export default function App() {
           end: end?.point,
           weights,
           gravel,
+          rough: gravel && rough,
           bike: { rangeKm: bike.rangeKm, fastRangeKm: bike.fastRangeKm, reservePct: bike.reservePct, brands },
           via: viaThrough(base.coords, pass, 28),
           stops: pass.map((x) => x.s),
@@ -1176,6 +1182,8 @@ export default function App() {
           roads: route.roads,
           steps: route.steps,
           ...(route.ironbutt ? { ironbutt: route.ironbutt } : {}),
+          ...(route.exact ? { exact: true } : {}),
+          ...(route.imported || route.followedPct != null ? { imported: true } : {}),
         },
       };
       applyFavorites(await postFavorite('route', item));
@@ -1258,6 +1266,10 @@ export default function App() {
   // follows it, 600 km at a time (TRACK_PART_KM), with "Next part" for the rest.
   const [tracks, setTracks] = useState<GpxTrack[]>([]);
   const [following, setFollowing] = useState<{ track: GpxTrack; fromKm: number } | null>(null);
+  // Ride the file's line as drawn, not the roads nearest to it.
+  const [asDrawn, setAsDrawn] = useState<boolean>(() => readStored('motonav.asDrawn', { on: false }).on === true);
+  // An imported track can leave the tarmac: said when the bike in use is not set for gravel.
+  const unsuited = () => (bike.gravel ? '' : ` Check the surface first: ${bike.name} is not set as a gravel bike, and an imported track can run on gravel and rough ground.`);
   const importGpx = async (file: File | undefined) => {
     if (!file) return;
     if (file.size > 40e6) return setMessage('That file is too large (over 40 MB)');
@@ -1280,7 +1292,7 @@ export default function App() {
       const res = await fetch('/api/route', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ track: line, bike: { rangeKm: bike.rangeKm, fastRangeKm: bike.fastRangeKm, reservePct: bike.reservePct, brands } }),
+        body: JSON.stringify({ track: line, exact: asDrawn, rough: gravel && rough, bike: { rangeKm: bike.rangeKm, fastRangeKm: bike.fastRangeKm, reservePct: bike.reservePct, brands } }),
       });
       const data = await res.json();
       if (no !== requestNo.current) return;
@@ -1305,7 +1317,11 @@ export default function App() {
       setFollowing({ track, fromKm });
       const toKm = Math.min(track.km, fromKm + TRACK_PART_KM);
       setMessage(
-        `${track.name}${track.km > TRACK_PART_KM ? `, km ${Math.round(fromKm)} to ${Math.round(toKm)} of ${Math.round(track.km)}` : ''}: the roads follow ${data.followedPct ?? 100} % of the track. The dashed line is the track itself.`,
+        `${track.name}${track.km > TRACK_PART_KM ? `, km ${Math.round(fromKm)} to ${Math.round(toKm)} of ${Math.round(track.km)}` : ''}: ${
+          data.exact
+            ? 'the track as drawn. No turns are called, and the time is counted at 40 km/h.'
+            : `the roads follow ${data.followedPct ?? 100} % of the track. The dashed line is the track itself.`
+        }${unsuited()}`,
       );
     } catch {
       if (no === requestNo.current) setMessage('Could not reach the route server');
@@ -1352,7 +1368,7 @@ export default function App() {
     baseRoute.current = r.route;
     setAdded([]);
     setRoute(r.route);
-    setMessage(`Saved route: ${r.name}`);
+    setMessage(`Saved route: ${r.name}${r.route.exact ? ', the track as drawn' : ''}.${r.route.imported ? unsuited() : ''}`);
     setShowSaved(false);
   };
 
@@ -2187,6 +2203,19 @@ export default function App() {
               <input type="checkbox" checked={gravel} onChange={(e) => setGravel(e.target.checked)} />
               <span>Gravel roads allowed</span>
             </label>
+            {gravel && (
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={rough}
+                  onChange={(e) => {
+                    setRough(e.target.checked);
+                    store('motonav.rough', { on: e.target.checked });
+                  }}
+                />
+                <span>Rough forest tracks too (grade 4 and 5)</span>
+              </label>
+            )}
 
             <p className="account foot">
               <button className="link" onClick={() => setFeedback({ kind: 'bug', text: '', sent: '' })}>
@@ -2333,6 +2362,17 @@ export default function App() {
                 }}
               />
               <span>Open a GPX file</span>
+            </label>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={asDrawn}
+                onChange={(e) => {
+                  setAsDrawn(e.target.checked);
+                  store('motonav.asDrawn', { on: e.target.checked });
+                }}
+              />
+              <span>Ride the track as drawn, not by road</span>
             </label>
             {tracks.length > 0 && (
               <ul className="saved-list">
