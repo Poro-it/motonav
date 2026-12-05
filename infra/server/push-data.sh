@@ -14,7 +14,7 @@ SSH=(ssh -i "$KEY" "$HOST")
 # with the engines stopped: routing is down for the swap, not for the upload.
 echo "routing graphs..."
 "${SSH[@]}" 'sudo rm -rf /srv/motonav/routing-data/incoming && sudo mkdir -p /srv/motonav/routing-data/incoming'
-wsl.exe -e bash -c 'tar -C ~/moto-nav-data -cf - graphhopper-web-11.1.jar graph-north-scored' | "${SSH[@]}" 'sudo tar -C /srv/motonav/routing-data/incoming -xf - --no-same-owner'
+wsl.exe -e bash -c 'tar -C ~/moto-nav-data -cf - graphhopper-web-11.1.jar graph-north-scored areas' | "${SSH[@]}" 'sudo tar -C /srv/motonav/routing-data/incoming -xf - --no-same-owner'
 echo "routing config..."
 tar -C "$HERE/routing" -cf - config.yml moto.json moto_rough.json | "${SSH[@]}" 'sudo tar -C /srv/motonav/routing -xf - --no-same-owner'
 echo "app data..."
@@ -42,6 +42,9 @@ done
 sudo systemctl enable motonav-gh@north 2>/dev/null
 sudo systemctl stop motonav-gh@north
 sudo rm -rf $D/graph-north-scored; sudo mv $D/incoming/graph-north-scored $D/graph-north-scored
+# the exact borders the graph was built with: the engine refuses the graph without them
+sudo rm -rf $D/areas; sudo mv $D/incoming/areas $D/areas
+sudo grep -q custom_areas /usr/local/bin/motonav-gh || sudo sed -i "s|-Xms512m|-Xms512m -Ddw.graphhopper.custom_areas.directory=$D/areas|" /usr/local/bin/motonav-gh
 sudo mv -f $D/incoming/graphhopper-web-11.1.jar $D/; sudo rmdir $D/incoming
 sudo chown -R motonav:motonav $D /srv/motonav/routing /srv/motonav/data
 sudo systemctl start motonav-gh@north

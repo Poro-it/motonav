@@ -143,8 +143,11 @@ REGION="$1"
 DATA=/srv/motonav/routing-data
 CONFIG="/run/motonav-gh/config-$REGION.yml"
 sed -e "s/port: 8989/port: $PORT/" -e "s/port: 8990/port: $((PORT + 1))/" -e "s/bind_host: 0.0.0.0/bind_host: 127.0.0.1/" -e "s/default_type: RAM_STORE/default_type: ${STORE:-RAM_STORE}/" /srv/motonav/routing/config.yml > "$CONFIG"
+# The graph was built with the exact borders, and loads only with the same file.
+AREAS=()
+[ -d "$DATA/areas" ] && AREAS=(-Ddw.graphhopper.custom_areas.directory="$DATA/areas")
 cd "$DATA"
-exec java -Xmx"$HEAP" -Xms512m \
+exec java -Xmx"$HEAP" -Xms512m "${AREAS[@]}" \
   -Ddw.graphhopper.graph.location="$DATA/graph-$REGION-scored" \
   -Ddw.graphhopper.custom_models.directory=/srv/motonav/routing \
   -jar "$DATA/graphhopper-web-11.1.jar" server "$CONFIG"
