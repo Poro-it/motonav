@@ -10,6 +10,7 @@ import { measure, pointAt, shownDistance, snap, viaThrough, type Step } from '@/
 import { IRON_RIDES, type IronPlan } from '@/lib/ironbutt';
 import { canKeepMaps, downloadMap, dropRide, keepRide, offlineRide, offlineRides, type MapProgress, type OfflineSummary } from '@/lib/offline';
 import { useRide } from './useRide';
+import { forgetRide, keepLine, keepProgress, keptRide, type RideState } from '@/lib/rideState';
 import { countEvent } from './Beacon';
 
 type LonLat = [number, number];
@@ -26,6 +27,8 @@ type Route = {
   pois?: Poi[];
   fuel?: { stops: (Poi & { sinceLastKm: number })[]; warning: string | null; planKm: number };
   ironbutt?: IronPlan;
+  ferries?: FerryLeg[]; // boats with a timetable on the way
+  walkM?: number; // the road ends this far from the destination: the rest is on foot
   followedPct?: number; // made from an imported track: how much of it the roads follow
   exact?: boolean; // the imported track itself, as drawn, not put on roads
   imported?: boolean; // a saved route that came from an imported file
@@ -40,6 +43,40 @@ const IRON_SHAPES = [
   ['west', 'Round trip, west first'],
   ['back', 'Out and back'],
 ];
+// A timetabled boat on a route (lib/ferries.ts).
+type FerryLeg = { from: string; to: string; operator: string; minutes: number; rideH: number; alongKm: number; sailings: Record<string, number[]>; until: string };
+// Minutes to be at the port before the boat leaves.
+const BOARD_MIN = 10;
+const dayKey = (d: Date) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+// The boats of a ride that leaves at `leave`: when the rider reaches each
+// port, which boat that makes, and when it lands. `known` false: no timetable
+// for that day, so the boat is taken as leaving on arrival.
+function boatTimes(ferries: FerryLeg[], leave: Date) {
+  let extraMin = 0; // waiting and sailing so far
+  let waitMin = 0;
+  const legs = ferries.map((f) => {
+    const arrive = new Date(leave.getTime() + (f.rideH * 60 + extraMin) * 60000);
+    let sail: Date | null = null;
+    for (let n = 0; n < 2 && !sail; n++) {
+      const d = new Date(arrive.getFullYear(), arrive.getMonth(), arrive.getDate() + n);
+      for (const m of f.sailings[dayKey(d)] ?? []) {
+        const at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, m);
+        if (at.getTime() >= arrive.getTime() + BOARD_MIN * 60000) {
+          sail = at;
+          break;
+        }
+      }
+    }
+    const known = !!sail && dayKey(arrive) <= f.until;
+    const sails = known ? sail! : arrive;
+    const wait = Math.round((sails.getTime() - arrive.getTime()) / 60000);
+    waitMin += wait;
+    extraMin += wait + f.minutes;
+    return { f, arrive, sails, lands: new Date(sails.getTime() + f.minutes * 60000), wait, known };
+  });
+  return { legs, waitMin };
+}
 // Clock time `hours` after a start given as "HH:MM"; "+1" marks the next day.
 const clockAt = (start: string, hours: number) => {
   const [h, m] = (/^\d\d:\d\d$/.test(start) ? start : '06:00').split(':').map(Number);
@@ -308,6 +345,8 @@ export default function App() {
   const [ironStation, setIronStation] = useState<boolean>(() => readStored('motonav.ironStation', { on: true }).on);
   // Planned start, as the time input gives it ("HH:MM"); the stop times follow from it.
   const [ironStart, setIronStart] = useState<string>(() => readStored('motonav.ironStart', { at: '06:00' }).at);
+  // When the ride leaves, for the boat times ("" = now), as datetime-local gives it.
+  const [leaveAt, setLeaveAt] = useState('');
   const [ironShape, setIronShape] = useState<string>(() => readStored('motonav.ironShape', { is: 'best' }).is);
   const [ironLog, setIronLog] = useState<LogEntry[]>(() => readStored<LogEntry[]>('motonav.ironLog', []));
   const [logging, setLogging] = useState<string | null>(null); // odometer being typed for a log entry
@@ -340,6 +379,11 @@ export default function App() {
   const [route, setRoute] = useState<Route | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  // A plan that takes long: seconds waited so far (0 when none), the job the
+  // server runs it as, and how to give up on it.
+  const [longPlan, setLongPlan] = useState(0);
+  const planJob = useRef('');
+  const planStop = useRef(() => {});
   const [tapped, setTapped] = useState<LonLat | null>(null);
   const [query, setQuery] = useState('');
   const places = usePlaceSearch(query, start);
@@ -764,11 +808,12 @@ export default function App() {
     const timer = setTimeout(async () => {
       setBusy(true);
       try {
-        const res = await fetch('/api/route', {
+        let res = await fetch('/api/route', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: ctrl.signal,
           body: JSON.stringify({
+            wait: true, // a long plan answers "still planning" and is asked for again
             mode,
             start,
             end: end?.point,
@@ -782,7 +827,29 @@ export default function App() {
             ...(!iron && points.length ? { through: points.map((p) => ({ name: p.name, lon: p.point[0], lat: p.point[1] })) } : {}),
           }),
         });
-        const data = await res.json();
+        let data = await res.json();
+        // A long one: the server plans on, and is asked every few seconds.
+        // The wait survives a locked screen; asking the same ride again after
+        // a reload joins the plan already under way.
+        if (res.status === 202 && data.job) {
+          const job = data.job as string;
+          const since = Date.now();
+          planJob.current = job;
+          setLongPlan(8); // the server waited this long before saying so
+          while (res.status === 202) {
+            await new Promise((r) => setTimeout(r, 3000));
+            if (ctrl.signal.aborted) return;
+            setLongPlan(8 + Math.round((Date.now() - since) / 1000));
+            try {
+              res = await fetch(`/api/route?job=${job}`, { signal: ctrl.signal });
+              data = await res.json();
+            } catch (e) {
+              if ((e as Error).name === 'AbortError') return;
+              // no connection for a moment: the plan goes on, keep asking
+            }
+          }
+          planJob.current = '';
+        }
         if (no !== requestNo.current) return;
         if (!res.ok) {
           setRoute(null);
@@ -807,12 +874,21 @@ export default function App() {
           setMessage('Could not reach the route server');
         }
       } finally {
-        if (no === requestNo.current) setBusy(false);
+        if (no === requestNo.current) {
+          setBusy(false);
+          setLongPlan(0);
+        }
       }
     }, 300);
+    planStop.current = () => {
+      ctrl.abort();
+      if (planJob.current) void fetch(`/api/route?job=${planJob.current}`, { method: 'DELETE' }).catch(() => {});
+      planJob.current = '';
+      setLongPlan(0);
+    };
     return () => {
       clearTimeout(timer);
-      ctrl.abort();
+      planStop.current();
     };
   }, [mode, start, end, points, weights, gravel, rough, targetBy, hours, km, seed, bike.rangeKm, bike.fastRangeKm, bike.reservePct, brands, iron, ironStation, ironShape]);
 
@@ -1359,11 +1435,8 @@ export default function App() {
     }
     setDownload(null);
   };
-  const openOffline = async (id: string) => {
-    const kept = await offlineRide(id).catch(() => undefined);
-    if (!kept) return;
-    const c = kept.choices as any;
-    const r = kept.route as Route;
+  // Puts a kept route on screen with the choices it was planned from.
+  const showKept = (c: any, r: Route) => {
     const savedIron = typeof c.iron === 'string' ? c.iron : '';
     pinnedKey.current = JSON.stringify([c.mode, c.start, c.end?.point ?? null, c.weights, c.gravel, c.targetBy, c.hours, c.km, c.seed, savedIron, ironStation, ironShape]);
     setIron(savedIron);
@@ -1384,9 +1457,99 @@ export default function App() {
     baseRoute.current = r;
     setAdded([]);
     setRoute(r);
+  };
+  const openOffline = async (id: string) => {
+    const kept = await offlineRide(id).catch(() => undefined);
+    if (!kept) return;
+    showKept(kept.choices, kept.route as Route);
     setMessage(`On this phone: ${kept.name}`);
     setShowSaved(false);
   };
+
+  // --- a ride stopped for later ---
+  // The ride keeps itself while it is ridden: the line when it changes, the
+  // progress every few seconds. Stopped for the night, closed or crashed, it
+  // is offered again when the app opens.
+  const [keptRideState, setKeptRideState] = useState<RideState | null>(null);
+  const [stopAsk, setStopAsk] = useState(false);
+  const resuming = useRef<RideState | null>(null);
+  const lineSent = useRef<{ route: Route | null; at: number }>({ route: null, at: 0 });
+  useEffect(() => {
+    void keptRide().then(setKeptRideState);
+  }, []);
+  const rideLine = (r: Route) => ({
+    name: mode === 'ab' ? `To ${end?.name ?? 'destination'}` : `${Math.round(r.km)} km ${iron ? 'Iron Butt' : 'loop'}`,
+    km: r.km,
+    route: r,
+    choices: { mode, start, end: mode === 'ab' ? end : null, weights, gravel, targetBy, hours, km, seed, iron },
+  });
+  const rideProgress = () => ({ savedAt: new Date().toISOString(), ...ride.progress() });
+  const ridingOn = riding && ride.view?.phase !== 'arrived';
+  useEffect(() => {
+    if (!ridingOn || !route) return;
+    // a test ride stays on this phone; a real one also goes to the account,
+    // the line at most every five minutes (a reroute makes a new one)
+    const real = !ride.testRide;
+    const save = (account: boolean) => {
+      const r = baseRoute.current ?? route;
+      if (lineSent.current.route !== r) {
+        const send = account && real;
+        void keepLine(rideLine(r), rideProgress(), send);
+        if (send) lineSent.current = { route: r, at: Date.now() };
+        else if (lineSent.current.route) lineSent.current.route = null;
+      } else void keepProgress(rideProgress(), account && real);
+    };
+    lineSent.current = { route: null, at: 0 };
+    save(true);
+    const every = setInterval(() => save(Date.now() - lineSent.current.at > 300000), 15000);
+    const hidden = () => document.visibilityState === 'hidden' && save(false);
+    document.addEventListener('visibilitychange', hidden);
+    return () => {
+      clearInterval(every);
+      document.removeEventListener('visibilitychange', hidden);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ridingOn, route?.coords]);
+  // Arrived: there is nothing left to continue.
+  useEffect(() => {
+    if (ride.view?.phase !== 'arrived') return;
+    void forgetRide();
+    setKeptRideState(null);
+  }, [ride.view?.phase]);
+  const saveForLater = async () => {
+    const r = baseRoute.current ?? route;
+    if (r) {
+      const state = { ...rideLine(r), ...rideProgress() };
+      await keepLine(state, state, !ride.testRide);
+      setKeptRideState(state);
+      setMessage('Ride saved. Continue it any time from here.');
+    }
+    setStopAsk(false);
+    ride.stop();
+  };
+  const endRide = () => {
+    void forgetRide();
+    setKeptRideState(null);
+    setStopAsk(false);
+    ride.stop();
+  };
+  const continueRide = () => {
+    const k = keptRideState;
+    if (!k) return;
+    resuming.current = k;
+    showKept(k.choices, k.route as Route);
+    setKeptRideState(null);
+    setMessage('');
+  };
+  // The kept line is on screen: ride on from where it stopped. From there the
+  // ride finds the rider itself, and plans a new way when they are elsewhere.
+  useEffect(() => {
+    const k = resuming.current;
+    if (!k || route !== k.route) return;
+    resuming.current = null;
+    ride.start(k.test, { alongKm: k.alongKm, usedKm: k.usedKm });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route]);
   const dropOffline = async (id: string) => {
     await dropRide(id).catch(() => {});
     setOfflineList(await offlineRides());
@@ -1767,10 +1930,28 @@ export default function App() {
                   Test {ride.simSpeed}×
                 </button>
               )}
-              <button className="primary stop-ride" onClick={ride.stop}>
+              <button className="primary stop-ride" onClick={() => (ride.view?.phase === 'arrived' ? ride.stop() : setStopAsk(true))}>
                 {ride.view.phase === 'arrived' ? 'Done' : 'Stop'}
               </button>
             </div>
+            {stopAsk && ride.view.phase !== 'arrived' && (
+              <div className="paused">
+                <p>
+                  <b>Stop here?</b> Saved for later, the ride continues from where you are when you come back.
+                </p>
+                <div className="actions">
+                  <button className="primary" onClick={saveForLater}>
+                    Save for later
+                  </button>
+                  <button className="secondary" onClick={endRide}>
+                    End ride
+                  </button>
+                  <button className="secondary" onClick={() => setStopAsk(false)}>
+                    Keep riding
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
         </>
       )}
@@ -1898,7 +2079,7 @@ export default function App() {
         </button>
 
         <div className="summary">
-          {route ? (
+          {route && !longPlan ? (
             <>
               <strong>{Math.round(route.km)} km</strong>
               <strong>{fmtTime(route.hours)}</strong>
@@ -1906,10 +2087,25 @@ export default function App() {
             </>
           ) : (
             <span className="muted">
-              {message || (busy ? 'Calculating…' : mode === 'ab' ? 'Search or tap the map for a destination' : 'Finding your location…')}
+              {longPlan
+                ? `This is a long one: still planning, ${Math.floor(longPlan / 60)}:${String(longPlan % 60).padStart(2, '0')}. Time for a coffee.`
+                : message || (busy ? 'Calculating…' : mode === 'ab' ? 'Search or tap the map for a destination' : 'Finding your location…')}
             </span>
           )}
           {busy && <span className="spinner" aria-label="Calculating" />}
+          {longPlan > 0 && (
+            <button
+              className="link"
+              onClick={() => {
+                requestNo.current++;
+                planStop.current();
+                setBusy(false);
+                setMessage('Planning cancelled. Change the ride to plan again.');
+              }}
+            >
+              Cancel
+            </button>
+          )}
           {route && !busy && (
             <button
               className="link save-route"
@@ -1982,6 +2178,42 @@ export default function App() {
                 : `Fuel: none needed, inside your ${route.fuel.planKm} km`)}
           </p>
         )}
+        {route?.walkM ? (
+          <p className="note roads">
+            The road ends {route.walkM >= 1000 ? `${(route.walkM / 1000).toFixed(1)} km` : `${route.walkM} m`} from the place. The rest is on foot.
+          </p>
+        ) : null}
+        {route?.ferries?.length ? (
+          (() => {
+            const leave = leaveAt ? new Date(leaveAt) : new Date();
+            const boats = boatTimes(route.ferries, Number.isNaN(leave.getTime()) ? new Date() : leave);
+            const home = new Date((Number.isNaN(leave.getTime()) ? Date.now() : leave.getTime()) + (route.hours * 60 + boats.waitMin) * 60000);
+            return (
+              <div className="boats">
+                <label className="iron-start">
+                  Boats, leaving at
+                  <input type="datetime-local" value={leaveAt} onChange={(e) => setLeaveAt(e.target.value)} aria-label="When the ride leaves" />
+                </label>
+                <ol className="receipts">
+                  {boats.legs.map((b, n) => (
+                    <li key={n}>
+                      <b>
+                        {b.f.from} to {b.f.to}
+                      </b>{' '}
+                      {b.known
+                        ? `at the port ${hhmm(b.arrive)}, boat ${hhmm(b.sails)} (${lateText(b.wait)} wait), ashore ${hhmm(b.lands)}`
+                        : `at the port ${hhmm(b.arrive)}, no timetable for that day yet; the crossing takes ${b.f.minutes} min`}
+                    </li>
+                  ))}
+                </ol>
+                <p className="from">
+                  With the waiting ({lateText(boats.waitMin)}) the ride ends about {hhmm(home)}
+                  {dayKey(home) !== dayKey(leave) ? ' the next day' : ''}. Be at the port {BOARD_MIN} min before; in summer book the boat ahead.
+                </p>
+              </div>
+            );
+          })()
+        ) : null}
 
         {open && (
           <div className="controls">
@@ -2430,6 +2662,28 @@ export default function App() {
           </div>
         )}
 
+        {keptRideState && !riding && (
+          <div className="kept-ride">
+            <p className="note">
+              <b>Unfinished ride{keptRideState.test ? ' (test)' : ''}: {keptRideState.name}.</b> {Math.max(0, Math.round(keptRideState.km - keptRideState.alongKm))} km left, stopped{' '}
+              {new Date(keptRideState.savedAt).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}.
+            </p>
+            <div className="actions">
+              <button className="primary" onClick={continueRide}>
+                Continue ride
+              </button>
+              <button
+                className="secondary"
+                onClick={() => {
+                  void forgetRide();
+                  setKeptRideState(null);
+                }}
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
         <div className="actions">
           {mode === 'round' && (
             <button className="secondary" disabled={busy || !start} onClick={() => setSeed((s) => s + 1)}>

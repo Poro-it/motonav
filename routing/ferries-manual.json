@@ -1,0 +1,20 @@
+{
+  "estonia": [
+    {
+      "name": "Sõru – Triigi",
+      "operator": "Kihnu Veeteed",
+      "source": "veeteed.com, timetable page Triigi - Sõru, read 2026-12-05",
+      "minutes": 60,
+      "valid_from": "2026-08-17",
+      "days_ahead": 120,
+      "ports": [
+        { "name": "Sõru", "lon": 22.6121, "lat": 58.6928 },
+        { "name": "Triigi", "lon": 22.7176, "lat": 58.5925 }
+      ],
+      "week": [
+        { "days": [0, 4], "a": ["08:15", "15:30"], "b": ["09:30", "17:00"] },
+        { "days": [1, 2, 3, 5, 6], "a": ["08:15", "17:30"], "b": ["09:30", "19:00"] }
+      ]
+    }
+  ]
+}

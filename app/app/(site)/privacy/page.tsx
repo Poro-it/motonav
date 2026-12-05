@@ -14,6 +14,7 @@ const KEPT: [string, string, string][] = [
   ['Account', 'Your email, your name and your password. The password is kept only as a hash by our own sign-in service.', 'Until the account is removed'],
   ['Sign-in', 'One cookie, mn_session, that keeps you signed in, and the time you signed in. The sign-in page at id.motonav.app sets its own cookies for the same purpose.', '30 days, or until you sign out'],
   ['Saved places and routes', 'What you save in the app, so the phone and the computer show the same list.', 'Until you delete them'],
+  ['A ride in progress', 'The route you are riding and how far along it you are, so a ride can be stopped and continued later, also on another phone.', 'Until you arrive, end the ride or discard it'],
   ['Feedback', 'The text you send from the Feedback button, your email, the screen you were on and your browser’s name.', 'Until it is handled, or until you ask us to remove it'],
   ['Invitation', 'The email address that used an invite link, and when.', 'Until the account is removed'],
   ['Visit statistics', 'Page, the site you came from, language, phone or computer, browser and system. No cookie and no IP address is stored; the visitor number changes every day and cannot be traced back to you.', 'Kept: nothing in it points to a person'],
@@ -74,7 +75,7 @@ export default function Privacy() {
               <h2>Your position</h2>
               <p>
                 Your position is used on the phone. It goes to our server only when a route is calculated or drawn again from where you are, together with the
-                destination, the stops and the bike’s range. The server calculates the route and answers; it does not store the position or the ride.
+                destination, the stops and the bike’s range. The server calculates the route and answers; it does not store the position. A route that takes long to plan is held in memory for up to 15 minutes so your phone can fetch it. While you ride, the route and the distance ridden along it are kept on your account so the ride can be continued later; the position itself is not.
               </p>
             </section>
 

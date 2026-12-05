@@ -4,8 +4,8 @@
 #   What ends up running (all on 127.0.0.1, nginx in front):
 #     motonav            the app (Next.js)            :3300   https://motonav.app
 #     keycloak           sign-in                      :8180   https://id.motonav.app (login pages only)
-#     motonav-gh@baltic  routing, Estonia+Latvia+Lithuania :8989
-#     motonav-gh@finland routing, Finland             :8991
+#     motonav-gh@north   routing, every country in one map :8989
+#                        (Sweden, Norway, Denmark: admins only for now)
 #     postgresql         app + Keycloak databases     :5432
 #   Secrets are made here and stay in /etc/motonav (root only).
 #   The app's code arrives with deploy.sh, the map data with push-data.sh.
@@ -128,17 +128,21 @@ WantedBy=multi-user.target
 CONF
 
 echo "== routing engines"
-# One service per region. Port and memory per region in /etc/motonav/gh-<region>.env.
-[ -f /etc/motonav/gh-baltic.env ] || printf 'PORT=8989\nHEAP=4g\n' > /etc/motonav/gh-baltic.env
-[ -f /etc/motonav/gh-finland.env ] || printf 'PORT=8991\nHEAP=4g\n' > /etc/motonav/gh-finland.env
+# One engine holds every country. Port, memory and storage are in
+# /etc/motonav/gh-north.env. STORE=MMAP reads the map from disk as rides need
+# it; STORE=RAM_STORE loads all of it (faster, and HEAP must then hold it).
+[ -f /etc/motonav/gh-north.env ] || printf 'PORT=8989
+HEAP=3g
+STORE=MMAP
+' > /etc/motonav/gh-north.env
 cat > /usr/local/bin/motonav-gh <<'CONF'
 #!/usr/bin/env bash
-# Starts GraphHopper for one region from its prepared graph (no map import here).
+# Starts GraphHopper for one map from its prepared graph (no map import here).
 set -euo pipefail
 REGION="$1"
 DATA=/srv/motonav/routing-data
 CONFIG="/run/motonav-gh/config-$REGION.yml"
-sed -e "s/port: 8989/port: $PORT/" -e "s/port: 8990/port: $((PORT + 1))/" -e "s/bind_host: 0.0.0.0/bind_host: 127.0.0.1/" /srv/motonav/routing/config.yml > "$CONFIG"
+sed -e "s/port: 8989/port: $PORT/" -e "s/port: 8990/port: $((PORT + 1))/" -e "s/bind_host: 0.0.0.0/bind_host: 127.0.0.1/" -e "s/default_type: RAM_STORE/default_type: ${STORE:-RAM_STORE}/" /srv/motonav/routing/config.yml > "$CONFIG"
 cd "$DATA"
 exec java -Xmx"$HEAP" -Xms512m \
   -Ddw.graphhopper.graph.location="$DATA/graph-$REGION-scored" \
@@ -181,7 +185,6 @@ KEYCLOAK_PUBLIC_URL=https://$ID_DOMAIN
 DATABASE_URL=postgres://motonav:$DB_PASS@127.0.0.1/motonav
 AUTH_SECRET=$AUTH_SECRET
 GRAPHHOPPER_URL=http://127.0.0.1:8989
-GRAPHHOPPER_URL_FI=http://127.0.0.1:8991
 FEEDBACK_TOKEN=$FEEDBACK_TOKEN
 CONF
 # SMTP_* lines in secrets.env (added by hand, see the vault note) switch invitations to email
@@ -212,7 +215,7 @@ ReadWritePaths=/srv/motonav/user-data /srv/motonav/releases
 WantedBy=multi-user.target
 CONF
 systemctl daemon-reload
-systemctl enable keycloak motonav motonav-gh@baltic motonav-gh@finland >/dev/null 2>&1
+systemctl enable keycloak motonav motonav-gh@north >/dev/null 2>&1
 systemctl restart keycloak
 
 [ -f "$(dirname "$0")/motonav-keycloak" ] && install -m 750 "$(dirname "$0")/motonav-keycloak" /usr/local/bin/motonav-keycloak

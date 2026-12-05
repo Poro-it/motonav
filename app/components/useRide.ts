@@ -562,7 +562,9 @@ export function useRide(opts: {
 
   // `test` plays the ride along the route instead of following GPS. It is
   // always a test ride when a test location is set: there is no real position.
-  const start = (test = false) => {
+  // `from` continues a ride that was stopped for later: where it was on the
+  // line, and what the tank had used.
+  const start = (test = false, from?: { alongKm: number; usedKm: number }) => {
     const s = st.current;
     const route = o.current.route;
     if (s.active || !route) return;
@@ -571,8 +573,8 @@ export function useRide(opts: {
     Object.assign(s, {
       active: true,
       sim,
-      fromKm: 0,
-      simKm: 0,
+      fromKm: from?.alongKm ?? 0,
+      simKm: from?.alongKm ?? 0,
       said: new Map(),
       told: new Set(),
       lastFuel: -1,
@@ -581,7 +583,7 @@ export function useRide(opts: {
       lastReroute: 0,
       noNet: 0,
       rerouting: false,
-      usedKm: 0,
+      usedKm: from?.usedKm ?? 0,
       paused: false,
       pauseMoving: 0,
       lastFix: null,
@@ -596,17 +598,20 @@ export function useRide(opts: {
       note: '',
       lastSaid: '',
     });
+    // Fuel stops already behind a continued ride were filled at, or not, on
+    // the day they were passed: they must not empty the tank count now.
+    if (from) for (const f of route.fuel?.stops ?? []) if (f.alongKm - from.alongKm < -0.3) s.told.add(`passed${f.alongKm.toFixed(2)}`);
     setFollowing(true);
     setPausedAt(0);
     setView({
       phase: 'riding',
       turn: null,
-      remainingKm: route.km,
+      remainingKm: Math.max(0, route.km - (from?.alongKm ?? 0)),
       arriveAt: '',
       speedKmh: 0,
       fuel: null,
       nearby: null,
-      alongKm: 0,
+      alongKm: from?.alongKm ?? 0,
       offRoute: false,
       note: sim ? '' : 'Waiting for GPS…',
       said: '',
@@ -615,7 +620,7 @@ export function useRide(opts: {
       void import('../lib/bikeLayer').then((mod) => (bike.current = mod.createBikeLayer())).catch(() => {
         /* the arrow stays */
       });
-    say('Navigation started');
+    say(from ? 'Navigation continued' : 'Navigation started');
     void keepAwake();
     raf.current = requestAnimationFrame(frame);
 
@@ -672,6 +677,9 @@ export function useRide(opts: {
     s.offSince = 0;
     setPausedAt(0);
   };
+
+  // Where the ride stands, for keeping it to continue later.
+  const progress = () => ({ alongKm: st.current.fromKm, usedKm: st.current.usedKm, test: st.current.sim });
 
   const stop = () => {
     finish();
@@ -855,5 +863,5 @@ export function useRide(opts: {
     setSimSpeed(s.simSpeed);
   }, []);
 
-  return { view, start, stop, following, recenter, muted, toggleMute, simSpeed, nextSimSpeed, testRide, zoomBy, skipFuel, camera, nextCamera, say, pausedAt, pause, resume };
+  return { view, start, stop, progress, following, recenter, muted, toggleMute, simSpeed, nextSimSpeed, testRide, zoomBy, skipFuel, camera, nextCamera, say, pausedAt, pause, resume };
 }

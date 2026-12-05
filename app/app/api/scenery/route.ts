@@ -1,4 +1,5 @@
-import { rider } from '@/lib/session';
+import { CLOSED_COUNTRIES } from '@/lib/routing';
+import { authOn, rider } from '@/lib/session';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { NextResponse } from 'next/server';
@@ -66,6 +67,7 @@ function overview(dir: string, region: string): Row[] {
 export async function GET(req: Request) {
   const user = await rider();
   if (user instanceof NextResponse) return user;
+  const allMaps = user.admin || !authOn();
   const q = new URL(req.url).searchParams;
   const box = (q.get('bbox') ?? '').split(',').map(Number);
   const zoom = Number(q.get('zoom'));
@@ -89,6 +91,8 @@ export async function GET(req: Request) {
   let cut = false;
   outer: for (const region of regions) {
     if (!/^[a-z0-9-]+$/.test(region)) continue;
+    // a country that is on the server but not open yet: admins only
+    if (!allMaps && CLOSED_COUNTRIES.includes(region)) continue;
     // One pass over the region's overview when zoomed out, else tile by tile.
     const sources: (() => Row[])[] = [];
     if (wide) sources.push(() => overview(dir, region));

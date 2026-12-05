@@ -158,3 +158,41 @@ export async function adoptFiles(userId: string) {
     if (r) await saveRouteFor(u, r);
   }
 }
+
+// --- the ride in progress: one per rider, to be continued later ---
+
+const RIDE = join(DIR, 'ride.json');
+type KeptRide = { line: unknown; progress: unknown };
+
+export async function getRideFor(u: User): Promise<KeptRide | null> {
+  if (isLocal(u)) {
+    try {
+      return JSON.parse(readFileSync(RIDE, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+  return (await q<KeptRide>(`SELECT line, progress FROM rides WHERE user_id = $1`, [u.id])).rows[0] ?? null;
+}
+
+// `line` is left out when only the progress moved; then there must be a ride already.
+export async function saveRideFor(u: User, line: unknown, progress: unknown): Promise<boolean> {
+  if (isLocal(u)) {
+    const old = line ? null : await getRideFor(u);
+    if (!line && !old) return false;
+    writeJson(RIDE, { line: line ?? old!.line, progress });
+    return true;
+  }
+  if (!line) return !!(await q(`UPDATE rides SET progress = $2, saved_at = now() WHERE user_id = $1`, [u.id, JSON.stringify(progress)])).rowCount;
+  await q(
+    `INSERT INTO rides (user_id, line, progress) VALUES ($1, $2, $3)
+     ON CONFLICT (user_id) DO UPDATE SET line = EXCLUDED.line, progress = EXCLUDED.progress, saved_at = now()`,
+    [u.id, JSON.stringify(line), JSON.stringify(progress)],
+  );
+  return true;
+}
+
+export async function dropRideFor(u: User) {
+  if (isLocal(u)) rmSync(RIDE, { force: true });
+  else await q(`DELETE FROM rides WHERE user_id = $1`, [u.id]);
+}

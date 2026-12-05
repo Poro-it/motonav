@@ -14,24 +14,35 @@ SSH=(ssh -i "$KEY" "$HOST")
 # with the engines stopped: routing is down for the swap, not for the upload.
 echo "routing graphs..."
 "${SSH[@]}" 'sudo rm -rf /srv/motonav/routing-data/incoming && sudo mkdir -p /srv/motonav/routing-data/incoming'
-wsl.exe -e bash -c 'tar -C ~/moto-nav-data -cf - graphhopper-web-11.1.jar graph-baltic-scored graph-finland-scored' | "${SSH[@]}" 'sudo tar -C /srv/motonav/routing-data/incoming -xf - --no-same-owner'
+wsl.exe -e bash -c 'tar -C ~/moto-nav-data -cf - graphhopper-web-11.1.jar graph-north-scored' | "${SSH[@]}" 'sudo tar -C /srv/motonav/routing-data/incoming -xf - --no-same-owner'
 echo "routing config..."
 tar -C "$HERE/routing" -cf - config.yml moto.json moto_rough.json | "${SSH[@]}" 'sudo tar -C /srv/motonav/routing -xf - --no-same-owner'
 echo "app data..."
-# Only the countries that are live: files of a country still being built
-# (or not open to riders) stay on the PC.
-LIVE="estonia latvia lithuania finland"
+# Only the countries in the map on the server: files of a country still being
+# built stay on the PC. Sweden, Norway and Denmark are there but closed: the
+# app lets only admins use them (COUNTRIES in app/lib/routing.ts).
+LIVE="estonia latvia lithuania finland sweden norway denmark"
 (cd "$HERE/app/data" && tar -cf - $(for c in $LIVE; do ls *-"$c".json; echo "scenery/$c"; done)) | "${SSH[@]}" 'sudo tar -C /srv/motonav/data -xf - --no-same-owner'
 echo "swapping the graphs in..."
 "${SSH[@]}" 'set -e; D=/srv/motonav/routing-data
-# Estonia alone became the Baltic map (Estonia, Latvia, Lithuania) on the same port.
-[ -f /etc/motonav/gh-baltic.env ] || printf "PORT=8989\nHEAP=4g\n" | sudo tee /etc/motonav/gh-baltic.env >/dev/null
-sudo systemctl disable --now motonav-gh@estonia 2>/dev/null || true
-sudo rm -rf $D/graph-estonia-scored
-sudo systemctl enable motonav-gh@baltic 2>/dev/null
-sudo systemctl stop motonav-gh@baltic motonav-gh@finland
-for g in graph-baltic-scored graph-finland-scored; do sudo rm -rf $D/$g; sudo mv $D/incoming/$g $D/$g; done
+# One engine for every country took over from the engines per region. Send
+# the data before deploying the app that expects it: the older app works on
+# the one engine too, the newer app does not work on the old three.
+[ -f /etc/motonav/gh-north.env ] || printf "PORT=8989
+HEAP=3g
+STORE=MMAP
+" | sudo tee /etc/motonav/gh-north.env >/dev/null
+# the start script learns the storage setting, where it does not know it yet
+sudo grep -q "default_type" /usr/local/bin/motonav-gh || sudo sed -i "s|-e \"s/bind_host: 0.0.0.0/bind_host: 127.0.0.1/\"|& -e \"s/default_type: RAM_STORE/default_type: \${STORE:-RAM_STORE}/\"|" /usr/local/bin/motonav-gh
+sudo sed -i -e "/^GRAPHHOPPER_URL_FI=/d" -e "/^GRAPHHOPPER_URL_NORDIC=/d" /etc/motonav/app.env
+for old in estonia baltic finland nordic; do
+  sudo systemctl disable --now motonav-gh@$old 2>/dev/null || true
+  sudo rm -rf $D/graph-$old-scored /etc/motonav/gh-$old.env
+done
+sudo systemctl enable motonav-gh@north 2>/dev/null
+sudo systemctl stop motonav-gh@north
+sudo rm -rf $D/graph-north-scored; sudo mv $D/incoming/graph-north-scored $D/graph-north-scored
 sudo mv -f $D/incoming/graphhopper-web-11.1.jar $D/; sudo rmdir $D/incoming
 sudo chown -R motonav:motonav $D /srv/motonav/routing /srv/motonav/data
-sudo systemctl start motonav-gh@baltic motonav-gh@finland
+sudo systemctl start motonav-gh@north
 du -sh $D /srv/motonav/data'

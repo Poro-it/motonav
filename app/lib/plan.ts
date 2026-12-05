@@ -1,16 +1,17 @@
 // One entry point for planning a route, shared by the app's API and the MCP:
 // checks the input, routes it, then adds the stops and the fuel plan.
+import { ferriesOn, type FerryLeg } from './ferries';
 import { planningRange } from './bike';
 import { TOTAL, type Gravel, type Weights } from './model';
 import { bearing, measure, pointAt, snap, viaThrough } from './nav';
 import { IRON_MAX, IRON_MAX_GAP_KM, IRON_MIN, IRON_OVER, ironPlan, ironRide, type IronPlan } from './ironbutt';
 import { fuelStations, planFuel, poisAlong, type FuelPlan, type Poi } from './pois';
-import { bypassTowns, mapClosedAt, spurKm, withMapAccess, routeAtoB, routeLoopThrough, routeOutbound, routeRoundTrip, routeTrack, routeVia, type LonLat, type RouteResult } from './routing';
+import { bypassTowns, closedText, landAt, mapClosedAt, mapsOpenText, offEveryMap, spurKm, withMapAccess, routeAtoB, routeLoopThrough, routeOutbound, routeRoundTrip, routeTrack, routeVia, type LonLat, type RouteResult } from './routing';
 
 // A stop the rider added to the route; `alongKm` is where the route reaches it.
 export type RouteStop = { name: string; kind: string; lon: number; lat: number; alongKm: number };
 // `followedPct`: for a route made from an imported track, how much of the track the roads could follow.
-export type PlannedRoute = RouteResult & { pois: Poi[]; fuel: FuelPlan & { planKm: number }; stops: RouteStop[]; ironbutt?: IronPlan; followedPct?: number; exact?: boolean };
+export type PlannedRoute = RouteResult & { ferries?: FerryLeg[]; pois: Poi[]; fuel: FuelPlan & { planKm: number }; stops: RouteStop[]; ironbutt?: IronPlan; followedPct?: number; exact?: boolean; walkM?: number };
 export type PlanOutcome = { route: PlannedRoute } | { error: string; status: number };
 
 export const isPoint = (p: unknown): p is LonLat =>
@@ -47,8 +48,10 @@ function withStops(route: RouteResult, bike: any, fills: LonLat[], stops: Omit<R
     : [];
   const along = stops.length ? measure(route.coords) : [];
   let from = 0; // stops are in riding order: each is looked for after the one before
+  const ferries = ferriesOn(route);
   return {
     ...route,
+    ...(ferries.length ? { ferries } : {}),
     pois,
     fuel: { ...planFuel(pois, route.km, planKm, fullKm, usedKm, fills, brands), planKm: Math.round(planKm) },
     stops: stops.map((s) => {
@@ -61,15 +64,26 @@ function withStops(route: RouteResult, bike: any, fills: LonLat[], stops: Omit<R
 
 // `allMaps`: the rider may use the regions that are on the server but not
 // open to everyone yet.
-export async function planRoute(body: any, allMaps = false): Promise<PlanOutcome> {
+// `patient`: no hurry, the rider is told the plan is a long one.
+export async function planRoute(body: any, allMaps = false, patient = false): Promise<PlanOutcome> {
   return withMapAccess(allMaps, async () => {
     const first = Array.isArray(body?.track) ? body.track[0] : body?.start;
     const points = [first, body?.end].filter((p) => Array.isArray(p) && p.length === 2 && p.every((v: unknown) => typeof v === 'number' && Number.isFinite(v)));
     for (const p of points) {
-      if (await mapClosedAt(p as LonLat)) return { error: 'Sweden, Norway and Denmark are not open yet', status: 403 };
+      const which = p === first ? 'start' : 'destination';
+      if (await offEveryMap(p as LonLat)) return { error: `The ${which} is outside the maps. MotoNav has ${mapsOpenText()} for now.`, status: 404 };
+      if (await mapClosedAt(p as LonLat)) return { error: `The ${which} is in ${closedText()}. That map is not open yet: MotoNav has ${mapsOpenText()} for now.`, status: 403 };
     }
-    return plan(body);
-  });
+    const done = await plan(body);
+    // A place the roads do not reach (a cape, a hut, a beach): the ride ends
+    // on the nearest road and the rider is told how far the walk is.
+    if ('route' in done && body?.mode === 'ab' && !body?.ironbutt && !body?.track && points.length === 2) {
+      const [end, last] = [body.end as LonLat, done.route.coords[done.route.coords.length - 1]];
+      const m = Math.hypot((end[0] - last[0]) * Math.cos((end[1] * Math.PI) / 180) * 111320, (end[1] - last[1]) * 110570);
+      if (m >= 150) done.route.walkM = Math.round(m / 10) * 10;
+    }
+    return done;
+  }, patient);
 }
 
 async function plan(body: any): Promise<PlanOutcome> {
@@ -124,7 +138,7 @@ async function plan(body: any): Promise<PlanOutcome> {
     } catch {
       return { error: 'Routing engine is not running', status: 503 };
     }
-    if (!found) return { error: 'No roads on the loaded maps follow this track (Finland, Estonia, Latvia and Lithuania for now)', status: 404 };
+    if (!found) return { error: `No roads on the maps follow this track (MotoNav has ${mapsOpenText()} for now)`, status: 404 };
     // How much of the track lies within 60 m of the route, sampled every 200 m.
     const routeAlong = measure(found.coords);
     let seen = 0;
@@ -204,7 +218,7 @@ async function plan(body: any): Promise<PlanOutcome> {
       if (!isPoint(body?.end)) return { error: 'Set a destination', status: 400 };
       Object.assign(weights, { fast: TOTAL, scenery: 0, curvy: 0, sights: 0 });
       const direct = await routeAtoB(body.start, body.end, weights, gravel, heading);
-      if (!direct) return { error: 'No route between these points on the loaded map', status: 404 };
+      if (!direct) return { error: 'No route between these points on the map', status: 404 };
       // The ride runs from a fuel station to a fuel station: the receipts that
       // start and stop the clock. It starts at the one nearest the start. Its
       // destination is the last fuel station of the ride: the one on the way
@@ -302,8 +316,9 @@ async function plan(body: any): Promise<PlanOutcome> {
         type Anchor = { lon: number; lat: number; name: string; town: boolean; x: number; y: number };
         const CELLKM = 85;
         const cells = new Map<string, Anchor & { miss: number }>();
+        const land = await landAt(base);
         for (const st of fuelStations()) {
-          if (st.lat >= 59.75 !== base[1] >= 59.75) continue; // the other country's map
+          if (!land.includes(st.country)) continue; // over the water, or not open to this rider
           if (/[Ѐ-ӿ]/.test(st.name)) continue; // a station just over the Russian border
           const x = (st.lon - base[0]) * kx;
           const y = (st.lat - base[1]) * 110.57;
@@ -476,7 +491,7 @@ async function plan(body: any): Promise<PlanOutcome> {
     } else {
       if (!isPoint(body?.end)) return { error: 'Set a destination', status: 400 };
       route = await routeAtoB(body.start, body.end, weights, gravel, heading);
-      if (!route) return { error: 'No route between these points on the loaded map', status: 404 };
+      if (!route) return { error: 'No route between these points on the map', status: 404 };
     }
     let planned = withStops(route, bike, userFills, stops);
 
@@ -512,7 +527,9 @@ async function plan(body: any): Promise<PlanOutcome> {
       );
     }
     return { route: planned };
-  } catch {
+  } catch (e) {
+    if ((e as Error)?.message === 'ROUTING_SLOW')
+      return { error: 'This ride took too long to plan. Move the sliders toward Fast, or plan it in two parts.', status: 504 };
     return { error: 'Routing engine is not running', status: 503 };
   }
 }

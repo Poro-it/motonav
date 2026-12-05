@@ -1,0 +1,18 @@
+[Unit]
+Description=MotoNav boat timetable watcher (called weekly by n8n)
+After=network.target
+
+[Service]
+# Listens only on the address containers reach the host by, not on the LAN.
+Environment=FERRY_WATCH_BIND=10.255.255.254
+Environment=FERRY_WATCH_PORT=7911
+# 1 sends the rebuilt timetable to the server; needs the key below.
+Environment=FERRY_WATCH_PUSH=0
+# Windows path of the server key, e.g. C:/Users/<you>/.ssh/<key>
+Environment="MOTONAV_KEY_WIN="
+ExecStart=/usr/bin/python3 /mnt/e/coding/moto-nav/routing/ferry_watch.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

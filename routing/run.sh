@@ -23,8 +23,13 @@ CONFIG="$DATA/config-$REGION.yml"
 sed -e "s/port: 8989/port: $PORT/" -e "s/port: 8990/port: $((PORT + 1))/" \
     -e "s/default_type: RAM_STORE/default_type: $STORE/" "$HERE/config.yml" > "$CONFIG"
 
+# Exact borders (export_borders.py), read when a map is imported: without
+# them roads along a border can land in the wrong country.
+AREAS=()
+[ -d "$DATA/areas" ] && AREAS=(-Ddw.graphhopper.custom_areas.directory="$DATA/areas")
+
 cd "$DATA"
-exec java -Xmx"$HEAP" -Xms1g \
+exec java -Xmx"$HEAP" -Xms1g "${AREAS[@]}" \
   -Ddw.graphhopper.datareader.file="$DATA/$MAP" \
   -Ddw.graphhopper.graph.location="$DATA/graph-$REGION" \
   -Ddw.graphhopper.custom_models.directory="$HERE" \

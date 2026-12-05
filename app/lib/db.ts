@@ -82,6 +82,12 @@ CREATE TABLE IF NOT EXISTS routes (
   saved_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, id)
 );
+CREATE TABLE IF NOT EXISTS rides (
+  user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  line jsonb NOT NULL,                 -- the route being ridden
+  progress jsonb NOT NULL,             -- how far along it the rider is
+  saved_at timestamptz NOT NULL DEFAULT now()
+);
 `;
 
 let pool: Pool | null = null;

@@ -30,10 +30,17 @@ graphhopper:
     toll, country, max_speed, max_length, max_height
   graph.urban_density.threads: 8
   custom_models.directory: .
+  # exact borders, set on the command line by run.sh for an import (the key
+  # must exist here for that to work)
+  custom_areas.directory: ""
 
   prepare.min_network_size: 200
   prepare.subnetworks.threads: 2
   routing.snap_preventions_default: tunnel, bridge, ferry
+  # how far from a point a road is looked for (in index cells, about 300 m
+  # each): a place off the roads gets a route to the nearest road, and the
+  # rider walks the rest
+  index.max_region_search: 30
   routing.non_ch.max_waypoint_distance: 5000000
   import.osm.ignored_highways: footway,construction,cycleway,path,steps,pedestrian,bridleway
   graph.dataaccess.default_type: RAM_STORE

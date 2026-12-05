@@ -52,6 +52,8 @@ const MAX_CORRIDOR = 3;
 const CELL = 0.05;
 
 let grid: Map<string, Row[]> | null = null;
+// fuel stations with the country of the file they came from
+let fuel: { lon: number; lat: number; name: string; town: boolean; country: string }[] = [];
 let loadedFiles = '';
 
 // The data files on disk right now; a new or re-exported region is picked up
@@ -67,10 +69,13 @@ const signature = (files: string[]) => files.map((f) => `${f}:${statSync(f).mtim
 
 function load(files: string[]) {
   const g = new Map<string, Row[]>();
+  fuel = [];
   {
     for (const file of files) {
+      const country = /pois-(.*)\.json$/.exec(file)?.[1] ?? '';
       try {
         for (const r of JSON.parse(readFileSync(file, 'utf8')) as Row[]) {
+          if (r[2] === 'fuel') fuel.push({ lon: r[0], lat: r[1], name: r[3], town: r[6] === 1, country });
           const key = `${Math.floor(r[0] / CELL)},${Math.floor(r[1] / CELL)}`;
           let cell = g.get(key);
           if (!cell) g.set(key, (cell = []));
@@ -91,16 +96,14 @@ const km = (aLon: number, aLat: number, bLon: number, bLat: number) => {
 };
 
 // Every fuel station in the loaded data: the places a long loop can turn at.
-export function fuelStations(): { lon: number; lat: number; name: string; town: boolean }[] {
+export function fuelStations(): { lon: number; lat: number; name: string; town: boolean; country: string }[] {
   const files = dataFiles();
   const sig = signature(files);
   if (!grid || sig !== loadedFiles) {
     grid = load(files);
     loadedFiles = sig;
   }
-  const out: { lon: number; lat: number; name: string; town: boolean }[] = [];
-  for (const cell of grid.values()) for (const r of cell) if (r[2] === 'fuel') out.push({ lon: r[0], lat: r[1], name: r[3], town: r[6] === 1 });
-  return out;
+  return fuel;
 }
 
 export function poisAlong(coords: LonLat[]): Poi[] {

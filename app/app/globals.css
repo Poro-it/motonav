@@ -369,3 +369,6 @@ div.nearby { cursor: default; }
 .visit-table th { padding: 6px 0; text-align: left; font-size: 13px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); }
 .visit-table td { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .visit-table th:last-child, .visit-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: 12px; }
+.boats { display: grid; gap: 8px; }
+.kept-ride { flex: none; padding-top: 10px; border-top: 1px solid var(--line); }
+.kept-ride .actions { padding-top: 8px; }

@@ -1,0 +1,141 @@
+{
+  "id": "MotoNavBoatTimes01",
+  "name": "MotoNav: boat timetables",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "JarvisErrMon0001",
+    "timezone": "Europe/Tallinn"
+  },
+  "nodes": [
+    {
+      "id": "d2b1a0c3-0002-4b00-9000-000000000001",
+      "name": "Run now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "d2b1a0c3-0002-4b00-9000-000000000002",
+      "name": "Every Monday 04:30",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 4 * * 1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d2b1a0c3-0002-4b00-9000-000000000003",
+      "name": "Ask the watcher",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "parameters": {
+        "url": "http://host.containers.internal:7911/check",
+        "options": {
+          "timeout": 900000
+        }
+      }
+    },
+    {
+      "id": "d2b1a0c3-0002-4b00-9000-000000000004",
+      "name": "Make the note",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// The weekly check as one vault note, rewritten each run. Alerts come first:\n// an open task line each, so they show up among the MotoNav tasks.\nconst r = $input.first().json;\nconst alerts = Array.isArray(r.alerts) ? r.alerts : ['the watcher gave no answer'];\nconst day = d => (d && d.length === 8 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : d || '?');\nconst text = [\n  '---',\n  `updated: ${r.at || new Date().toISOString().slice(0, 16)}`,\n  'tags: [task, motonav, boats]',\n  '---',\n  '',\n  '# MotoNav boat timetables',\n  '',\n  'Written every Monday 04:30 by the n8n workflow \"MotoNav: boat timetables\". It asks the watcher on the PC (moto-nav routing/ferry_watch.py) to rebuild the feed timetables and to compare the Sõru – Triigi page with ours. This page is rewritten each run.',\n  '',\n  alerts.length ? `## Needs a look (${alerts.length})` : '## All fine',\n  '',\n  alerts.length ? alerts.map(a => `- [ ] ${a}`).join('\\n') : 'Nothing to do.',\n  '',\n  '## Timetables held',\n  '',\n  (r.lines || []).map(l => `- ${l.name}: known until ${day(l.until)}`).join('\\n') || '- none',\n  '',\n  `Sõru – Triigi page: ${r.page?.read ? (r.page.same ? 'same as ours' : 'differs from ours') : 'not read'}${r.page?.valid_from ? `, valid from ${r.page.valid_from}` : ''}.`,\n  `Sent to the server: ${r.pushed ? 'yes' : 'no'}.`,\n  '',\n].join('\\n');\nreturn [{ json: { path: '/vault_motonav/MotoNav boat timetables.md', alerts: alerts.length }, binary: { data: { data: Buffer.from(text, 'utf8').toString('base64'), mimeType: 'text/markdown', fileName: 'MotoNav boat timetables.md' } } }];"
+      }
+    },
+    {
+      "id": "d2b1a0c3-0002-4b00-9000-000000000005",
+      "name": "Write to the vault",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        720,
+        100
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $json.path }}",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Run now": {
+      "main": [
+        [
+          {
+            "node": "Ask the watcher",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every Monday 04:30": {
+      "main": [
+        [
+          {
+            "node": "Ask the watcher",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask the watcher": {
+      "main": [
+        [
+          {
+            "node": "Make the note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make the note": {
+      "main": [
+        [
+          {
+            "node": "Write to the vault",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetup": false
+  }
+}
