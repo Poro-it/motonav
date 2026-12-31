@@ -1,12 +1,68 @@
 import { NextResponse } from 'next/server';
 import { ironRide } from '@/lib/ironbutt';
+import { tooOften } from '@/lib/limit';
 import { isPoint, num } from '@/lib/plan';
-import { rider } from '@/lib/session';
+import { rider, serviceDown } from '@/lib/session';
 import { deleteFor, getRouteFor, listFor, savePlaceFor, saveRouteFor, validId } from '@/lib/store';
 import type { SavedPlace, SavedRoute } from '@/lib/favorites';
 
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const MAX_POINTS = 60000;
+
+// The parts of a planned route kept with it, each rebuilt field by field with a ceiling on how many,
+// so a saved route stays within a few hundred KB beyond its line.
+type Rec = Record<string, unknown>;
+const recs = (v: unknown, max: number): Rec[] => (Array.isArray(v) ? v.slice(0, max).filter((x): x is Rec => !!x && typeof x === 'object') : []);
+const at = (x: Rec) => isPoint([x.lon, x.lat]);
+const poi = (x: Rec) => {
+  const n = names(x.names);
+  return {
+  kind: text(x.kind, 20),
+  name: text(x.name, 80),
+  lon: x.lon as number,
+  lat: x.lat as number,
+  alongKm: num(x.alongKm, 0, 1e5) ?? 0,
+  offKm: num(x.offKm, 0, 100) ?? 0,
+  ...(x.open24 === true ? { open24: true } : {}),
+  // a sight's names in the app's languages, so a saved route follows a language change too
+  ...(n ? { names: n } : {}),
+  ...(typeof x.local === 'string' && x.local ? { local: text(x.local, 80) } : {}),
+  };
+};
+function names(v: unknown): Record<string, string> | null {
+  if (!v || typeof v !== 'object') return null;
+  const out: Record<string, string> = {};
+  for (const l of ['en', 'fi', 'et']) {
+    const s = text((v as Rec)[l], 80);
+    if (s) out[l] = s;
+  }
+  return Object.keys(out).length ? out : null;
+}
+function keptParts(r: Rec) {
+  const f = r.fuel && typeof r.fuel === 'object' ? (r.fuel as Rec) : null;
+  const limits = Array.isArray(r.limits)
+    ? r.limits
+        .slice(0, 5000)
+        .filter((l): l is [number, number, number] => Array.isArray(l) && l.length === 3 && l.every((n) => typeof n === 'number' && Number.isFinite(n)) && l[0] >= 0 && l[1] >= l[0] && l[1] <= 1e5 && l[2] > 0 && l[2] <= 200)
+        .map((l) => [l[0], l[1], l[2]] as [number, number, number])
+    : null;
+  const scenery = num(r.scenery, 0, 10);
+  return {
+    ...(f
+      ? {
+          fuel: {
+            stops: recs(f.stops, 60).filter(at).map((x) => ({ ...poi(x), sinceLastKm: num(x.sinceLastKm, 0, 1e5) ?? 0 })),
+            warning: typeof f.warning === 'string' ? f.warning.slice(0, 200) : null,
+            planKm: num(f.planKm, 0, 5000) ?? 0,
+          },
+        }
+      : {}),
+    ...(Array.isArray(r.pois) ? { pois: recs(r.pois, 500).filter(at).map(poi) } : {}),
+    ...(Array.isArray(r.stops) ? { stops: recs(r.stops, 30).filter(at).map((x) => ({ name: text(x.name, 80), kind: text(x.kind, 20), lon: x.lon as number, lat: x.lat as number, alongKm: num(x.alongKm, 0, 1e5) ?? 0 })) } : {}),
+    ...(scenery != null ? { scenery } : {}),
+    ...(limits ? { limits } : {}),
+  };
+}
 
 // GET            -> places and a summary line per saved route
 // GET ?route=id  -> one full saved route
@@ -14,15 +70,21 @@ export async function GET(req: Request) {
   const user = await rider();
   if (user instanceof NextResponse) return user;
   const id = new URL(req.url).searchParams.get('route');
-  if (id == null) return NextResponse.json(await listFor(user));
-  const route = await getRouteFor(user, id);
-  return route ? NextResponse.json(route) : NextResponse.json({ error: 'Not found' }, { status: 404 });
+  try {
+    if (id == null) return NextResponse.json(await listFor(user));
+    const route = await getRouteFor(user, id);
+    return route ? NextResponse.json(route) : NextResponse.json({ error: 'Not found' }, { status: 404 });
+  } catch (e) {
+    return serviceDown('favorites', e);
+  }
 }
 
 // POST { type: 'place' | 'route', item }
 export async function POST(req: Request) {
   const user = await rider();
   if (user instanceof NextResponse) return user;
+  // 120 saves in ten minutes is far more than anyone taps; a script gone wrong stops here
+  if (await tooOften(`fav:${user.id}`, 120, 600_000)) return NextResponse.json({ error: 'Too many saves at once. Wait a few minutes.' }, { status: 429 });
   let body: any;
   try {
     body = await req.json();
@@ -35,8 +97,12 @@ export async function POST(req: Request) {
   if (body.type === 'place') {
     if (!isPoint(item.point)) return NextResponse.json({ error: 'Bad place' }, { status: 400 });
     const place: SavedPlace = { id: item.id, name: text(item.name, 60) || 'Unnamed', detail: text(item.detail, 120), point: item.point };
-    const out = await savePlaceFor(user, place);
-    return 'error' in out ? NextResponse.json(out, { status: 409 }) : NextResponse.json(out);
+    try {
+      const out = await savePlaceFor(user, place);
+      return 'error' in out ? NextResponse.json(out, { status: 409 }) : NextResponse.json(out);
+    } catch (e) {
+      return serviceDown('favorites', e);
+    }
   }
 
   if (body.type === 'route') {
@@ -87,6 +153,7 @@ export async function POST(req: Request) {
           : [],
         ...(r.exact === true ? { exact: true } : {}),
         ...(r.imported === true || r.exact === true ? { imported: true } : {}),
+        ...keptParts(r),
         // The plan of an Iron Butt ride: receipt stops with their planned times.
         ...(ironRide(r.ironbutt?.id) && Array.isArray(r.ironbutt.receipts)
           ? {
@@ -109,8 +176,12 @@ export async function POST(req: Request) {
           : {}),
       },
     };
-    const out = await saveRouteFor(user, route);
-    return 'error' in out ? NextResponse.json(out, { status: 409 }) : NextResponse.json(out);
+    try {
+      const out = await saveRouteFor(user, route);
+      return 'error' in out ? NextResponse.json(out, { status: 409 }) : NextResponse.json(out);
+    } catch (e) {
+      return serviceDown('favorites', e);
+    }
   }
   return NextResponse.json({ error: 'Bad request' }, { status: 400 });
 }
@@ -123,5 +194,9 @@ export async function DELETE(req: Request) {
   const type = q.get('type');
   const id = q.get('id');
   if ((type !== 'route' && type !== 'place') || !validId(id)) return NextResponse.json({ error: 'Bad request' }, { status: 400 });
-  return NextResponse.json(await deleteFor(user, type, id));
+  try {
+    return NextResponse.json(await deleteFor(user, type, id));
+  } catch (e) {
+    return serviceDown('favorites', e);
+  }
 }

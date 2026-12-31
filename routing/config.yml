@@ -42,6 +42,14 @@ graphhopper:
   # rider walks the rest
   index.max_region_search: 30
   routing.non_ch.max_waypoint_distance: 5000000
+  # no search runs longer than the longest wait the app allows (10 min); the
+  # app sends a shorter limit with every request (lib/routing.ts)
+  routing.timeout_ms: 600000
+  # No routing.max_visited_nodes on purpose. Measured 2026-12-14 on the PC engine: Nordkapp to
+  # Brussels without ferries on curvy settings (3,566 km) visits 39.6 million junctions, so a
+  # limit of 30 million would refuse real rides. What guards the engine instead: the time limit
+  # above and the shorter one the app sends with each request (by distance, lib/routing.ts),
+  # and -XX:+ExitOnOutOfMemoryError with systemd restarting the engine.
   import.osm.ignored_highways: footway,construction,cycleway,path,steps,pedestrian,bridleway
   graph.dataaccess.default_type: RAM_STORE
 

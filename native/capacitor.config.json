@@ -1,0 +1,23 @@
+{
+  "appId": "app.motonav",
+  "appName": "MotoNav",
+  "webDir": "www",
+  "server": {
+    "url": "https://motonav.app/app",
+    "allowNavigation": [
+      "motonav.app",
+      "id.motonav.app"
+    ],
+    "errorPath": "offline.html"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true
+  },
+  "backgroundColor": "#10151f",
+  "plugins": {
+    "SystemBars": {
+      "style": "DARK"
+    }
+  }
+}

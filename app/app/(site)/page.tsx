@@ -1,7 +1,12 @@
 import type { Metadata } from 'next';
-import { SITE, SITE_DESCRIPTION, SITE_UPDATED } from '@/lib/site';
-import { SiteLinks } from './Chrome';
+import { coverage, type Shown } from '@/lib/coverage';
+import { SITE, SITE_DESCRIPTION } from '@/lib/site';
+import { SiteLinks, WorkTogether } from './Chrome';
+import { BUILT, listed } from './facts';
 import Screens, { type Screen } from './Screens';
+import SignInNote from './SignInNote';
+import { WaitForm } from './join/[code]/JoinForm';
+import { authOn } from '@/lib/session';
 
 export const metadata: Metadata = { alternates: { canonical: '/' } };
 
@@ -9,8 +14,8 @@ export const metadata: Metadata = { alternates: { canonical: '/' } };
 const LD = {
   '@context': 'https://schema.org',
   '@graph': [
-    { '@type': 'WebSite', '@id': `${SITE}/#site`, url: `${SITE}/`, name: 'MotoNav', description: SITE_DESCRIPTION, inLanguage: 'en', dateModified: SITE_UPDATED },
-    { '@type': 'Organization', '@id': `${SITE}/#org`, name: 'MotoNav', legalName: 'Poro-IT OÜ', url: `${SITE}/`, logo: `${SITE}/icon-512.png`, email: 'info@motonav.app', founder: { '@type': 'Person', name: 'Sami Porokka', url: `${SITE}/founder` } },
+    { '@type': 'WebSite', '@id': `${SITE}/#site`, url: `${SITE}/`, name: 'MotoNav', description: SITE_DESCRIPTION, inLanguage: 'en', dateModified: BUILT },
+    { '@type': 'Organization', '@id': `${SITE}/#org`, name: 'MotoNav', legalName: 'Poro-IT OÜ', url: `${SITE}/`, logo: `${SITE}/icon-512.png`, email: 'info@motonav.app', sameAs: ['https://www.instagram.com/motonav.app/'], founder: { '@type': 'Person', name: 'Sami Porokka', url: `${SITE}/founder` } },
     {
       '@type': 'WebApplication',
       '@id': `${SITE}/#app`,
@@ -25,7 +30,7 @@ const LD = {
       image: `${SITE}/site/share.jpg`,
       screenshot: [`${SITE}/site/screen-plan.webp`, `${SITE}/site/screen-ride.webp`, `${SITE}/site/screen-rider.webp`],
       featureList: ['Route planning by curves and views', 'Fuel stops planned against the tank range', 'Spoken turn guidance', 'Offline rides', 'GPX track import', 'Iron Butt ride planning'],
-      offers: { '@type': 'Offer', price: '0', priceCurrency: 'EUR', description: 'Finland, Estonia, Latvia and Lithuania are free. By invitation.' },
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'EUR', description: 'By invitation.' },
       publisher: { '@id': `${SITE}/#org` },
     },
   ],
@@ -72,24 +77,36 @@ const SCREENS: Screen[] = [
   },
 ];
 
-// Asked by riders; every answer is something the app does today.
-const FAQ: [string, string][] = [
-  ['Which countries does MotoNav cover?', 'Finland, Estonia, Latvia and Lithuania, and all four are free to ride. More of Europe is planned for members.'],
+// Asked by riders; every answer is something the app does today. The first one
+// follows the countries open to every rider.
+const FAQ = (free: string): [string, string][] => [
+  ['Which countries does MotoNav cover?', `${free}, free to ride. 36 countries of Europe are mapped, and the others open step by step.`],
   [
     'Does the navigation work offline?',
     'Yes. Keep a planned ride on the phone before you leave: the route, the turns, the fuel stops and the map along it are stored, and the ride runs with no signal. Planning a new route needs a connection.',
   ],
   ['Do I need to install an app?', 'No. MotoNav is a web app. It opens in the phone’s browser and can be added to the home screen; nothing comes from an app store.'],
-  ['How does the route planner choose roads?', 'You set the ride time or the distance and slide between fast and curvy. MotoNav then prefers winding, scenic roads, counts the fuel against your tank range, and plans the fuel stops.'],
+  ['How does the route planner choose roads?', 'You set the ride time or the distance and slide between fast and curvy. MotoNav then prefers winding, scenic roads, counts the fuel against your tank range, and plans the fuel stops. A ride across Europe, even Tallinn to Gibraltar, is planned in a few seconds.'],
   ['Can it plan an Iron Butt ride?', 'Yes: SaddleSore 1600K, SaddleSore 2000K and Bun Burner 2500K, as a round trip or one way, with a fuel station for every receipt and a planned time at each.'],
   ['Can I follow a GPX track?', 'Yes. Import a GPX file and MotoNav follows the track with spoken turns, gravel included.'],
-  ['How do I get an account?', 'By invitation. A rider who uses MotoNav sends you an invite link, and you make your account with it.'],
+  ['How do I get an account?', 'By invitation. A rider who uses MotoNav sends you an invite link, or you join the waiting list on this page and we write to you when there is a place. More places open soon.'],
 ];
-const FAQ_LD = {
+const FAQ_LD = (faq: [string, string][]) => ({
   '@type': 'FAQPage',
   '@id': `${SITE}/#faq`,
-  mainEntity: FAQ.map(([name, text]) => ({ '@type': 'Question', name, acceptedAnswer: { '@type': 'Answer', text } })),
-};
+  mainEntity: faq.map(([name, text]) => ({ '@type': 'Question', name, acceptedAnswer: { '@type': 'Answer', text } })),
+});
+
+// Trail projects whose own GPX downloads riders open here. Wording, order and
+// the plain text links were agreed with Trans Euro Trail (mails of 2026-12-08
+// and 12-09): no logos, their name never alone, the "not affiliated" line stays.
+const TRAILS: [string, string][] = [
+  ['Trans Euro Trail®', 'https://www.transeurotrail.org'],
+  ['Adventure Country Tracks', 'https://adventurecountrytracks.com'],
+  ['Backcountry Discovery Routes', 'https://ridebdr.com'],
+  ['North Island 1000', 'https://northisland1000.com'],
+  ['Great India Trail', 'https://greatindiantrail.com'],
+];
 
 // A real plan: SaddleSore 1600K round trip from Hämeenlinna, east first,
 // calculated by the app on 2026-12-03 for a 06:00 start.
@@ -102,17 +119,31 @@ const SHEET: [string, string, string, string, boolean?][] = [
   ['Finish', 'Neste, Hämeenlinna', '1,688', '04:11', true],
 ];
 
-export default function Landing() {
+// The list of countries follows the admin Maps page; a change there shows here within five minutes.
+export const revalidate = 300;
+const ROUTES: Record<Shown, string> = { public: 'Every rider', early: 'Early access', admin: 'In testing', soon: 'Being added', none: 'Not yet' };
+const PHOTOS: Record<Shown, string> = { ...ROUTES, none: 'Not yet' };
+
+export default async function Landing() {
+  const countries = await coverage();
+  // the countries every rider can plan in today, for the search engines' description of the app
+  const served = countries.filter((c) => c.routes === 'public').map((c) => c.name);
+  // the same countries in words, for the Maps row, the first question and the offer
+  const free = served.length ? listed(served) : 'The countries marked Every rider below';
+  const faq = FAQ(free);
+  const app = (g: (typeof LD)['@graph'][number]) =>
+    'areaServed' in g && served.length ? { ...g, areaServed: served, offers: { ...g.offers, description: `${free} ${served.length > 1 ? 'are' : 'is'} free. By invitation.` } } : g;
   return (
     <>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ ...LD, '@graph': [...LD['@graph'], FAQ_LD] }).replace(/</g, '\u003c') }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ ...LD, '@graph': [...LD['@graph'].map(app), FAQ_LD(faq)] }).replace(/</g, '\\u003c') }} />
       <a className="skip" href="#main">
         Skip to content
       </a>
+      <SignInNote />
       <div className="banner">
         <div className="container">
           <span>MotoNav is invite only for now.</span>
-          <a href="#invite">How invites work</a>
+          <a href="#invite">Join the waiting list</a>
         </div>
       </div>
       <header className="nav">
@@ -189,7 +220,7 @@ export default function Landing() {
               </div>
               <div>
                 <dt>Maps</dt>
-                <dd>Finland, Estonia, Latvia and Lithuania, free to ride.</dd>
+                <dd>{free}, free to ride.</dd>
               </div>
               <div>
                 <dt>Network</dt>
@@ -297,6 +328,65 @@ export default function Landing() {
           </div>
         </section>
 
+        <section className="section where" id="countries">
+          <div className="container grid">
+            <div className="head">
+              <h2>Where MotoNav rides.</h2>
+              <p className="lead">Routes and aerial photos, country by country.</p>
+            </div>
+            <div className="where__list">
+              <table>
+                <caption className="visually-hidden">Countries in MotoNav: who can plan routes there and who sees the aerial photos</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Country</th>
+                    <th scope="col">Routes</th>
+                    <th scope="col">Aerial photos</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {countries.map((c) => (
+                    <tr key={c.name}>
+                      <th scope="row">{c.name}</th>
+                      <td className={c.routes === 'public' ? undefined : 'quiet'}>{ROUTES[c.routes]}</td>
+                      <td className={c.photos === 'public' ? undefined : 'quiet'}>{PHOTOS[c.photos]}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="caption">
+                Every rider: open to everyone with an account. Early access: given rider by rider while a country is new. In testing: not open to riders yet. Aerial photos
+                come from each country’s own survey.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section className="section trails" id="trails">
+          <div className="container grid">
+            <div className="head">
+              <h2>Community trails.</h2>
+              <p className="lead">Built and looked after by volunteers.</p>
+            </div>
+            <div className="trails__say">
+              <p>
+                MotoNav opens GPX files from the adventure riding community’s trail projects. Always download the current file from the project itself, and follow its
+                code of conduct.
+              </p>
+              <ul>
+                {TRAILS.map(([name, href]) => (
+                  <li key={href}>
+                    <a href={href} rel="noopener">
+                      {name}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+              <p className="caption">MotoNav is an independent navigation app and is not affiliated with or endorsed by these trail projects.</p>
+            </div>
+          </div>
+        </section>
+
         <section className="section faq" id="questions">
           <div className="container grid">
             <div className="head">
@@ -304,10 +394,11 @@ export default function Landing() {
               <p className="lead">The motorcycle route planner, in plain words.</p>
             </div>
             <div className="asked">
-              {FAQ.map(([ask, answer]) => (
+              {faq.map(([ask, answer]) => (
                 <details key={ask}>
+                  {/* no heading inside summary: its button role hides it from the headings list */}
                   <summary>
-                    <h3>{ask}</h3>
+                    <span className="ask">{ask}</span>
                   </summary>
                   <p>{answer}</p>
                 </details>
@@ -320,10 +411,11 @@ export default function Landing() {
           <div className="container grid">
             <h2>Let’s build a community of bikers.</h2>
             <div className="close__say">
-              <p className="lead">Riders invite riders, and sharing routes between them comes next. MotoNav is invite only while it grows: ask a rider who uses it, then sign in.</p>
-              <a className="btn btn--primary" href="/app">
-                Sign in
-              </a>
+              <p className="lead">MotoNav is invite only while it grows, and more places open soon. Leave your address and we write to you when there is one, or ask a rider who uses it for an invite link.</p>
+              {authOn() && <WaitForm site />}
+              <p className="close__signin">
+                Have an account? <a href="/app">Sign in</a>
+              </p>
             </div>
           </div>
         </section>
@@ -334,6 +426,7 @@ export default function Landing() {
           <span className="wordmark">MotoNav</span>
           <SiteLinks />
           <p>MotoNav is made and run by Poro-IT OÜ, Tallinn, Estonia.</p>
+          <WorkTogether />
           <p>
             Map data from{' '}
             <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, drawn with <a href="https://openfreemap.org">OpenFreeMap</a>; routes

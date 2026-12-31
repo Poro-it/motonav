@@ -168,6 +168,31 @@ export function parseGpx(text: string, fileName: string): GpxTrack[] {
   return out;
 }
 
+// Trans Euro Trail asked for this (their mail of 2026-12-08): copies of their
+// tracks that riders recorded or re-made, and old files, send traffic where
+// the trail can no longer take it. A file that names the trail is opened only
+// when it carries the copyright note their current downloads have:
+//   <metadata><copyright author="Trans Euro Trail CIC">
+// Not every official file has that note yet (Finland's of 2026-11 does not):
+// those are known by their track names, "TET_FIN-01_20261107", country, part
+// and the day the file was made. The day sets no limit: some official files
+// have stood unchanged for years (their mail of 2026-12-09).
+// Returns what to tell the rider, or '' when the file is fine.
+const OFFICIAL_TRACK = /^TET_[A-Z]{1,3}-\d{1,3}[A-Z]?_\d{8}$/;
+const currentOfficial = (name: string) => OFFICIAL_TRACK.test(name.trim());
+const TRAIL_NAME = /(^|[^a-z])tet([^a-z]|$)|trans[\s_-]*euro[\s_-]*trail/i;
+export function gpxRefused(text: string, fileName: string): string {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  if (doc.querySelector('parsererror')) return '';
+  const names = [fileName, ...[...doc.querySelectorAll('metadata > name, trk > name, rte > name')].map((el) => el.textContent ?? '')];
+  if (!names.some((n) => TRAIL_NAME.test(n))) return '';
+  const owner = doc.querySelector('metadata > copyright')?.getAttribute('author') ?? '';
+  if (/^trans euro trail cic$/i.test(owner.trim())) return '';
+  const tracks = [...doc.querySelectorAll('trk > name, rte > name')].map((el) => el.textContent ?? '').filter((n) => TRAIL_NAME.test(n));
+  if (tracks.length && tracks.every(currentOfficial) && !TRAIL_NAME.test(fileName) && !TRAIL_NAME.test(doc.querySelector('metadata > name')?.textContent ?? '')) return '';
+  return 'This file names the Trans Euro Trail® but is not a current official download, so it is not opened here: old and copied tracks send riders where the trail no longer goes. Get the latest GPX at transeurotrail.org and open that one.';
+}
+
 // The names of the file's waypoints: all a file without a line has to say
 // (a trail's "closed until spring" notice, for one).
 export function gpxWaypointNames(text: string): string[] {

@@ -3,7 +3,7 @@
 // used. The browser sends the page and where the visit came from; the server
 // adds the kind of device and browser from the User-Agent and a visitor hash
 // made from the day's random salt, the address and the browser. The salt is
-// deleted after two days, so a hash cannot be traced back to an address, and
+// deleted when its day is over, so a hash cannot be traced back to an address, and
 // the same person counts as a new visitor every day. The IP address and the
 // full User-Agent are never stored. Rows are deleted after 14 months.
 import { createHash, randomBytes } from 'node:crypto';
@@ -21,9 +21,11 @@ export function parseUA(ua: string) {
 export type Hit = { k: 'view' | 'missing' | 'event' | 'leave'; pid: string; path: string; ref: string; utm: string; lang: string; ms: number };
 const ID = /^[a-f0-9]{16,40}$/;
 // Pages are counted by kind, not by their private parts: an invite link's code is not kept.
-const pagePath = (p: string) => (p.startsWith('/join/') ? '/join' : p.replace(/[^a-zA-Z0-9/_-]/g, '').slice(0, 80) || '/');
+// the code in an invite or follow link is a key: it is never written to the statistics
+const pagePath = (p: string) => (p.startsWith('/join/') ? '/join' : p.startsWith('/follow/') ? '/follow' : p.replace(/[^a-zA-Z0-9/_-]/g, '').slice(0, 80) || '/');
 
-export function cleanHit(b: any): Hit | null {
+export function cleanHit(raw: unknown): Hit | null {
+  const b = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const k = b?.k === 'view' || b?.k === 'missing' || b?.k === 'event' || b?.k === 'leave' ? b.k : null;
   if (!k) return null;
   const pid = typeof b.pid === 'string' && ID.test(b.pid) ? b.pid : '';
@@ -51,8 +53,9 @@ async function daySalt() {
   if (salt?.day === day) return salt.value;
   await q(`INSERT INTO stat_salts (day, salt) VALUES ($1, $2) ON CONFLICT (day) DO NOTHING`, [day, randomBytes(24).toString('hex')]);
   const value = (await q<{ salt: string }>(`SELECT salt FROM stat_salts WHERE day = $1`, [day])).rows[0].salt;
-  // once a day: old salts and old rows go
-  await q(`DELETE FROM stat_salts WHERE day < current_date - 2`);
+  // once a day: old salts and old rows go. Only today's salt is ever needed; one kept longer
+  // would let someone with the database try addresses against yesterday's hashes.
+  await q(`DELETE FROM stat_salts WHERE day < $1::date`, [day]);
   await q(`DELETE FROM site_hits WHERE at < now() - interval '14 months'`);
   salt = { day, value };
   return value;
@@ -103,6 +106,10 @@ export type Report = {
   missing: Count[]; // addresses that were asked for and do not exist
 };
 
+// a name and its count as Postgres gives it (count() is a bigint, so a string)
+type NameRow = { name: string; n: string };
+const count = (r: NameRow): Count => ({ name: r.name, n: +r.n });
+
 export async function report(days: number): Promise<Report> {
   const since = `now() - make_interval(days => $1)`;
   const top = async (col: string, kind: string, limit = 8) =>
@@ -112,27 +119,27 @@ export async function report(days: number): Promise<Report> {
         [days],
       )
     ).rows.map((r) => ({ name: r.name, n: +r.n }));
-  const [missing, tot, perDay, pages, sources, devices, browsers, systems, languages, events] = await Promise.all([
-    q<any>(`SELECT path AS name, count(*) AS n FROM site_hits WHERE at > ${since} AND kind = 'missing' GROUP BY 1 ORDER BY n DESC, name LIMIT 15`, [days]),
-    q<any>(
-      `SELECT count(DISTINCT visitor) AS visitors, count(DISTINCT session) AS visits, count(*) FILTER (WHERE kind = 'view') AS views,
-              coalesce(avg(ms) FILTER (WHERE kind = 'view' AND ms > 0), 0) AS ms FROM site_hits WHERE at > ${since}`,
-      [days],
-    ),
-    q<any>(
-      `SELECT to_char(d, 'YYYY-MM-DD') AS day, count(DISTINCT h.visitor) AS visitors, count(h.*) FILTER (WHERE h.kind = 'view') AS views
-       FROM generate_series(current_date - ($1::int - 1), current_date, '1 day') d
-       LEFT JOIN site_hits h ON h.at >= d AND h.at < d + interval '1 day' GROUP BY d ORDER BY d`,
-      [days],
-    ),
-    q<any>(`SELECT path AS name, count(*) AS n FROM site_hits WHERE at > ${since} AND kind = 'view' GROUP BY 1 ORDER BY n DESC, name LIMIT 10`, [days]),
-    top(`CASE WHEN source = '' THEN 'Direct' ELSE source END`, 'view', 10),
-    top('device', 'view'),
-    top('browser', 'view'),
-    top('os', 'view'),
-    top(`CASE WHEN lang = '' THEN '?' ELSE lang END`, 'view'),
-    q<any>(`SELECT path AS name, count(*) AS n FROM site_hits WHERE at > ${since} AND kind = 'event' GROUP BY 1 ORDER BY n DESC, name LIMIT 10`, [days]),
-  ]);
+  // One query after another, not all at once: a year's report would otherwise hold most of the
+  // database connections while every rider's request waits for one.
+  const missing = await q<NameRow>(`SELECT path AS name, count(*) AS n FROM site_hits WHERE at > ${since} AND kind = 'missing' GROUP BY 1 ORDER BY n DESC, name LIMIT 15`, [days]);
+  const tot = await q<{ visitors: string; visits: string; views: string; ms: string }>(
+    `SELECT count(DISTINCT visitor) AS visitors, count(DISTINCT session) AS visits, count(*) FILTER (WHERE kind = 'view') AS views,
+            coalesce(avg(ms) FILTER (WHERE kind = 'view' AND ms > 0), 0) AS ms FROM site_hits WHERE at > ${since}`,
+    [days],
+  );
+  const perDay = await q<{ day: string; visitors: string; views: string }>(
+    `SELECT to_char(d, 'YYYY-MM-DD') AS day, count(DISTINCT h.visitor) AS visitors, count(h.*) FILTER (WHERE h.kind = 'view') AS views
+     FROM generate_series(current_date - ($1::int - 1), current_date, '1 day') d
+     LEFT JOIN site_hits h ON h.at >= d AND h.at < d + interval '1 day' GROUP BY d ORDER BY d`,
+    [days],
+  );
+  const pages = await q<NameRow>(`SELECT path AS name, count(*) AS n FROM site_hits WHERE at > ${since} AND kind = 'view' GROUP BY 1 ORDER BY n DESC, name LIMIT 10`, [days]);
+  const sources = await top(`CASE WHEN source = '' THEN 'Direct' ELSE source END`, 'view', 10);
+  const devices = await top('device', 'view');
+  const browsers = await top('browser', 'view');
+  const systems = await top('os', 'view');
+  const languages = await top(`CASE WHEN lang = '' THEN '?' ELSE lang END`, 'view');
+  const events = await q<NameRow>(`SELECT path AS name, count(*) AS n FROM site_hits WHERE at > ${since} AND kind = 'event' GROUP BY 1 ORDER BY n DESC, name LIMIT 10`, [days]);
   const t = tot.rows[0];
   return {
     days,
@@ -140,15 +147,15 @@ export async function report(days: number): Promise<Report> {
     visits: +t.visits,
     views: +t.views,
     avgSeconds: Math.round(+t.ms / 1000),
-    perDay: perDay.rows.map((r: any) => ({ day: r.day, visitors: +r.visitors, views: +r.views })),
-    pages: pages.rows.map((r: any) => ({ name: r.name, n: +r.n })),
+    perDay: perDay.rows.map((r) => ({ day: r.day, visitors: +r.visitors, views: +r.views })),
+    pages: pages.rows.map(count),
     sources,
     devices,
     browsers,
     systems,
     languages,
-    events: events.rows.map((r: any) => ({ name: r.name, n: +r.n })),
-    missing: missing.rows.map((r: any) => ({ name: r.name, n: +r.n })),
+    events: events.rows.map(count),
+    missing: missing.rows.map(count),
   };
 }
 
@@ -169,7 +176,7 @@ export async function dayReport(day: string): Promise<DayReport> {
   const totals = async (d: string): Promise<DayTotals> => {
     const [a, b] = span(d);
     const t = (
-      await q<any>(
+      await q<{ visitors: string; visits: string; views: string; ms: string; bounces: string }>(
         `WITH h AS (SELECT * FROM site_hits WHERE at >= ${a} AND at < ${b}),
               s AS (SELECT session, count(*) FILTER (WHERE kind = 'view') AS v FROM h GROUP BY session)
          SELECT (SELECT count(DISTINCT visitor) FROM h) AS visitors, (SELECT count(*) FROM s) AS visits,
@@ -189,25 +196,24 @@ export async function dayReport(day: string): Promise<DayReport> {
         [day],
       )
     ).rows.map((r) => ({ name: r.name, n: +r.n }));
-  const [now, before, pages, sources, devices, events] = await Promise.all([
-    totals('$1'),
-    totals('($1::date - 1)'),
-    q<any>(
-      `SELECT path AS name, count(*) AS views, coalesce(avg(ms) FILTER (WHERE ms > 0), 0) AS ms FROM site_hits
-       WHERE at >= ${a} AND at < ${b} AND kind = 'view' GROUP BY 1 ORDER BY views DESC, name LIMIT 8`,
-      [day],
-    ),
-    top(`CASE WHEN source = '' THEN 'Direct' ELSE source END`, 'view'),
-    top('device', 'view'),
-    q<any>(`SELECT path AS name, count(*) AS n FROM site_hits WHERE at >= ${a} AND at < ${b} AND kind = 'event' GROUP BY 1 ORDER BY n DESC, name LIMIT 8`, [day]),
-  ]);
+  // one after another, for the same reason as report()
+  const now = await totals('$1');
+  const before = await totals('($1::date - 1)');
+  const pages = await q<{ name: string; views: string; ms: string }>(
+    `SELECT path AS name, count(*) AS views, coalesce(avg(ms) FILTER (WHERE ms > 0), 0) AS ms FROM site_hits
+     WHERE at >= ${a} AND at < ${b} AND kind = 'view' GROUP BY 1 ORDER BY views DESC, name LIMIT 8`,
+    [day],
+  );
+  const sources = await top(`CASE WHEN source = '' THEN 'Direct' ELSE source END`, 'view');
+  const devices = await top('device', 'view');
+  const events = await q<NameRow>(`SELECT path AS name, count(*) AS n FROM site_hits WHERE at >= ${a} AND at < ${b} AND kind = 'event' GROUP BY 1 ORDER BY n DESC, name LIMIT 8`, [day]);
   return {
     day,
     now,
     before,
-    pages: pages.rows.map((r: any) => ({ name: r.name, views: +r.views, seconds: Math.round(+r.ms / 1000) })),
+    pages: pages.rows.map((r) => ({ name: r.name, views: +r.views, seconds: Math.round(+r.ms / 1000) })),
     sources,
     devices,
-    events: events.rows.map((r: any) => ({ name: r.name, n: +r.n })),
+    events: events.rows.map(count),
   };
 }

@@ -1,0 +1,17 @@
+{
+  "name": "motonav-native",
+  "private": true,
+  "description": "MotoNav for Android (and later iPhone): a native shell around https://motonav.app/app that adds what a web page cannot do, such as keeping location and crash detection running with the screen locked.",
+  "license": "AGPL-3.0-or-later",
+  "scripts": {
+    "sync": "cap sync android",
+    "apk": "cap sync android && cd android && gradlew.bat assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.0"
+  }
+}

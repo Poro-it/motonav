@@ -27,6 +27,13 @@ sed -e "s/port: 8989/port: $PORT/" -e "s/port: 8990/port: $((PORT + 1))/" \
 # them roads along a border can land in the wrong country.
 AREAS=()
 [ -d "$DATA/areas" ] && AREAS=(-Ddw.graphhopper.custom_areas.directory="$DATA/areas")
+# The engine's own region map splits Turkey from Europe for the landmarks: no route crossed the
+# Turkish border (2026-12-22). An empty map there means one region. One profile at a time: two
+# landmark files plus the graph do not fit the page cache (2026-12-29, disk-bound at 80 MB/s).
+# (in the config itself: the engine ignores these keys as -D options when config.yml lacks them)
+if [ -f "$DATA/no-split.geo.json" ]; then
+  sed -i "s|^  prepare.min_network_size:|  prepare.lm.split_area_location: $DATA/no-split.geo.json\n  prepare.lm.threads: 1\n&|" "$CONFIG"
+fi
 
 cd "$DATA"
 exec java -Xmx"$HEAP" -Xms1g "${AREAS[@]}" \

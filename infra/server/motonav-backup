@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Nightly backup of MotoNav (installed as /usr/local/bin/motonav-backup, run as
+# root by motonav-backup.timer): the app's database, the sign-in service's
+# database and the riders' files, as one archive.
+#
+#   /var/backups/motonav/motonav-<UTC time>.tar     kept KEEP_LOCAL_DAYS, root only
+#
+# With /etc/motonav/backup.env in place the archive is also encrypted with age
+# (the server holds only the public key, so it cannot read its own copies) and
+# sent to object storage. The bucket removes copies itself after 30 days (a lifecycle rule
+# set with the admin key, which only KeePass holds); this server's key can write and read
+# but not delete, so a broken-in server cannot wipe its own backups:
+#
+#   AGE_RECIPIENT=age1...                 public key; the private key is in KeePass
+#   S3_ENDPOINT=https://....upcloudobjects.com
+#   S3_BUCKET=motonav-backup
+#   S3_ACCESS_KEY=...   S3_SECRET_KEY=...
+#
+# Nothing is ever sent unencrypted. To restore: see infra/server/README-backup.md.
+set -euo pipefail
+umask 077
+DIR=/var/backups/motonav
+KEEP_LOCAL_DAYS=5 # the server's own disk is small; object storage keeps the long row
+TS="$(date -u +%Y%m%d-%H%M%S)"
+WORK="$(mktemp -d "$DIR/.work-XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+for db in motonav keycloak; do
+  # plan_jobs: long route plans, kept 15 minutes at most; the privacy page promises they stay out of backups
+  extra=()
+  [ "$db" = motonav ] && extra=(--exclude-table-data=plan_jobs)
+  sudo -u postgres pg_dump -Fc "${extra[@]}" "$db" > "$WORK/$db.dump"
+  [ -s "$WORK/$db.dump" ] || { echo "ERROR: empty dump of $db"; exit 1; }
+done
+tar -C /srv/motonav -czf "$WORK/user-data.tar.gz" --exclude='user-data/sat-eu' user-data
+# the server's own settings: without them a restore onto a new box cannot sign anyone in
+tar -C /etc -czf "$WORK/etc-motonav.tar.gz" --exclude='motonav/backup.env' motonav
+tar -C "$WORK" -cf "$DIR/.motonav-$TS.tar.part" motonav.dump keycloak.dump user-data.tar.gz etc-motonav.tar.gz
+mv "$DIR/.motonav-$TS.tar.part" "$DIR/motonav-$TS.tar" # never a half-written archive under the final name
+echo "local: motonav-$TS.tar $(du -h "$DIR/motonav-$TS.tar" | cut -f1)"
+find "$DIR" -maxdepth 1 -name 'motonav-*.tar' -mtime +"$KEEP_LOCAL_DAYS" -delete
+
+# The app reads this to notice a night without a backup (app/lib/watch.ts): "<unix seconds> <local|sent>"
+stamp() { echo "$(date +%s) $1" > /srv/motonav/user-data/.backup-stamp && chmod 644 /srv/motonav/user-data/.backup-stamp; }
+[ -f /etc/motonav/backup.env ] || { echo "no /etc/motonav/backup.env: kept on this server only"; stamp local; exit 0; }
+# This file is run as root, so only root may be able to write it.
+[ "$(stat -c '%U %a' /etc/motonav/backup.env)" = "root 600" ] || { echo "ERROR: /etc/motonav/backup.env must belong to root with mode 600; nothing sent"; exit 1; }
+# shellcheck disable=SC1091
+. /etc/motonav/backup.env
+: "${AGE_RECIPIENT:?}" "${S3_ENDPOINT:?}" "${S3_BUCKET:?}" "${S3_ACCESS_KEY:?}" "${S3_SECRET_KEY:?}"
+age -r "$AGE_RECIPIENT" -o "$WORK/motonav-$TS.tar.age" "$DIR/motonav-$TS.tar"
+export RCLONE_CONFIG_STORE_TYPE=s3 RCLONE_CONFIG_STORE_PROVIDER=Other RCLONE_CONFIG_STORE_ENDPOINT="$S3_ENDPOINT" \
+  RCLONE_CONFIG_STORE_ACCESS_KEY_ID="$S3_ACCESS_KEY" RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY="$S3_SECRET_KEY" RCLONE_CONFIG_STORE_NO_CHECK_BUCKET=true RCLONE_CONFIG_STORE_REGION="${S3_REGION:-europe-2}"
+rclone copyto "$WORK/motonav-$TS.tar.age" "store:$S3_BUCKET/motonav-$TS.tar.age"
+echo "sent: motonav-$TS.tar.age"
+stamp sent

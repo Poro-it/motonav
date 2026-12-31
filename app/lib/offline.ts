@@ -52,7 +52,11 @@ export const offlineRides = async (): Promise<OfflineSummary[]> => {
 };
 export const offlineRide = (id: string) => run<OfflineRide | undefined>('readonly', (s) => s.get(id));
 export const keepRide = (ride: OfflineRide) => run('readwrite', (s) => s.put(ride));
-export const dropRide = (id: string) => run('readwrite', (s) => s.delete(id));
+export const dropRide = async (id: string) => {
+  await run('readwrite', (s) => s.delete(id));
+  // tiles are shared between rides, so the ride map goes only when the last offline ride does
+  if (!(await offlineRides()).length) await caches?.delete('motonav-ride-map').catch(() => false);
+};
 
 // True when the service worker is in charge of this page: only then does a
 // download stay on the phone.
@@ -99,11 +103,16 @@ export type MapProgress = { done: number; total: number; mb: number };
 // Fetches the map for a route through the service worker, which keeps what
 // passes. Returns the megabytes fetched. Tiles that fail are skipped: a hole
 // in the map is better than no ride.
+// `?motonav=ride` tells the service worker to keep it in the ride cache, which is never trimmed (public/sw.js).
+const forRide = (u: string) => `${u}${u.includes('?') ? '&' : '?'}motonav=ride`;
+
 export async function downloadMap(coords: LonLat[], onProgress: (p: MapProgress) => void, signal: AbortSignal): Promise<number> {
-  const style = await (await fetch(STYLE, { signal })).json();
+  // ask the browser not to clear the downloaded map when the phone runs short of room
+  await navigator.storage?.persist?.().catch(() => false);
+  const style = await (await fetch(forRide(STYLE), { signal })).json();
   const urls: string[] = [];
   for (const src of Object.values(style.sources ?? {}) as { url?: string; tiles?: string[]; maxzoom?: number }[]) {
-    const info = src.url ? await (await fetch(src.url, { signal })).json() : src;
+    const info = src.url ? await (await fetch(forRide(src.url), { signal })).json() : src;
     const template: string | undefined = info.tiles?.[0];
     if (!template) continue;
     for (const [z, x, y] of routeTiles(coords, Math.min(info.maxzoom ?? src.maxzoom ?? 14, 14)))
@@ -128,7 +137,7 @@ export async function downloadMap(coords: LonLat[], onProgress: (p: MapProgress)
     while (next < urls.length && !signal.aborted) {
       const url = urls[next++];
       try {
-        const res = await fetch(url, { signal });
+        const res = await fetch(forRide(url), { signal });
         if (res.ok) bytes += (await res.arrayBuffer()).byteLength;
       } catch {
         /* skipped */
@@ -140,4 +149,22 @@ export async function downloadMap(coords: LonLat[], onProgress: (p: MapProgress)
   await Promise.all(Array.from({ length: 8 }, worker));
   if (signal.aborted) throw new DOMException('Stopped', 'AbortError');
   return bytes / 1e6;
+}
+
+// Sign-out on this phone: the rides kept for riding without a connection and the ride in
+// progress go, so the next person at a shared phone or PC does not find them. Bikes and
+// settings stay (they are not about where anyone lives or rides), and so do recorded rides
+// still waiting to be sent. Never throws, never waits long.
+export function clearLocalRides(): Promise<void> {
+  const drop = (name: string) =>
+    new Promise<void>((done) => {
+      try {
+        const r = indexedDB.deleteDatabase(name);
+        r.onsuccess = r.onerror = r.onblocked = () => done();
+      } catch {
+        done();
+      }
+    });
+  const dropMap = () => (typeof caches === 'undefined' ? Promise.resolve() : caches.delete('motonav-ride-map').then(() => {}, () => {}));
+  return Promise.race([Promise.all([drop(DB), drop('motonav-ride'), dropMap()]).then(() => {}), new Promise<void>((done) => setTimeout(done, 1500))]);
 }

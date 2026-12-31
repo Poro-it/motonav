@@ -2,17 +2,22 @@
 // checks the input, routes it, then adds the stops and the fuel plan.
 import { ferriesOn, type FerryLeg } from './ferries';
 import { planningRange } from './bike';
+import { decodePath } from './pathCode';
 import { TOTAL, type Gravel, type Weights } from './model';
 import { bearing, measure, pointAt, snap, viaThrough } from './nav';
 import { IRON_MAX, IRON_MAX_GAP_KM, IRON_MIN, IRON_OVER, ironPlan, ironRide, type IronPlan } from './ironbutt';
+import type { Level } from './mapAccess';
+import { roadEvents } from './roadEvents';
+import { boxOf, closedGround, eventsOnRoute, type RouteEvent } from './roadEventsOn';
 import { fuelStations, planFuel, poisAlong, type FuelPlan, type Poi } from './pois';
-import { bypassTowns, closedText, landAt, mapClosedAt, mapsOpenText, offEveryMap, spurKm, withMapAccess, routeAtoB, routeLoopThrough, routeOutbound, routeRoundTrip, routeTrack, routeVia, type LonLat, type RouteResult } from './routing';
+import { bypassTowns, closedText, landAt, mapClosedAt, mapsOpenText, offEveryMap, searchGaveUp, spurKm, withMapAccess, avoidGround, preferNewRoads, shunRoads, routeAtoB, routeLoopThrough, routeOutbound, routeRoundTrip, routeTrack, routeVia, type LonLat, type RouteResult } from './routing';
 
 // A stop the rider added to the route; `alongKm` is where the route reaches it.
 export type RouteStop = { name: string; kind: string; lon: number; lat: number; alongKm: number };
 // `followedPct`: for a route made from an imported track, how much of the track the roads could follow.
-export type PlannedRoute = RouteResult & { ferries?: FerryLeg[]; pois: Poi[]; fuel: FuelPlan & { planKm: number }; stops: RouteStop[]; ironbutt?: IronPlan; followedPct?: number; exact?: boolean; walkM?: number };
+export type PlannedRoute = RouteResult & { others?: PlannedRoute[]; events?: RouteEvent[]; wentRound?: number; ferries?: FerryLeg[]; pois: Poi[]; fuel: FuelPlan & { planKm: number }; stops: RouteStop[]; ironbutt?: IronPlan; followedPct?: number; exact?: boolean; walkM?: number };
 export type PlanOutcome = { route: PlannedRoute } | { error: string; status: number };
+const TOO_LONG = { error: 'This ride took too long to plan. Move the sliders toward Fast, or plan it in two parts.', status: 504 };
 
 export const isPoint = (p: unknown): p is LonLat =>
   Array.isArray(p) &&
@@ -62,11 +67,18 @@ function withStops(route: RouteResult, bike: any, fills: LonLat[], stops: Omit<R
   };
 }
 
-// `allMaps`: the rider may use the regions that are on the server but not
-// open to everyone yet.
+// `level`: which countries the rider may use (lib/mapAccess.ts).
 // `patient`: no hurry, the rider is told the plan is a long one.
-export async function planRoute(body: any, allMaps = false, patient = false): Promise<PlanOutcome> {
-  return withMapAccess(allMaps, async () => {
+// `left`: fires when the rider has stopped waiting; the planning then ends.
+// The reported road events on a line, in riding order.
+async function eventsFor(coords: LonLat[]): Promise<RouteEvent[]> {
+  return eventsOnRoute(coords, (await roadEvents(boxOf(coords), 5000)).events).slice(0, 200);
+}
+
+// `ridden`: the rider's own ridden roads, for "New roads for me" (loops prefer the others).
+export async function planRoute(body: any, level: Level = 'public', patient = false, left?: AbortSignal, ridden: LonLat[][] = []): Promise<PlanOutcome> {
+  return withMapAccess(level, async () => {
+    if (ridden.length) preferNewRoads(ridden);
     const first = Array.isArray(body?.track) ? body.track[0] : body?.start;
     const points = [first, body?.end].filter((p) => Array.isArray(p) && p.length === 2 && p.every((v: unknown) => typeof v === 'number' && Number.isFinite(v)));
     for (const p of points) {
@@ -74,7 +86,38 @@ export async function planRoute(body: any, allMaps = false, patient = false): Pr
       if (await offEveryMap(p as LonLat)) return { error: `The ${which} is outside the maps. MotoNav has ${mapsOpenText()} for now.`, status: 404 };
       if (await mapClosedAt(p as LonLat)) return { error: `The ${which} is in ${closedText()}. That map is not open yet: MotoNav has ${mapsOpenText()} for now.`, status: 403 };
     }
-    const done = await plan(body);
+    // On trial, admins only: roads the rider asked to avoid.
+    const shun = level === 'admin' && body?.shun && typeof body.shun === 'object' ? body.shun : null;
+    if (shun) shunRoads({ toll: shun.toll === true, ferries: shun.ferries === true, motorways: shun.motorways === true, main: shun.main === true });
+    let done = await plan(body);
+    // On trial, admins only: what the road authorities report on this route. A road that is shut
+    // completely is planned round, once; everything else is listed for the rider and spoken on the ride.
+    if (level === 'admin' && 'route' in done) {
+      try {
+        let on = await eventsFor(done.route.coords);
+        // not the ground the rider stands on or is going to: a closure there would leave no way at all
+        const fixed = [body?.start, body?.end, ...(Array.isArray(body?.via) ? body.via : []), ...(Array.isArray(body?.points) ? body.points : [])].filter(isPoint) as LonLat[];
+        const shut = on.filter((e) => e.blocks && (!e.from || Date.parse(e.from) <= Date.now()) && !fixed.some((p) => kmBetween(p, [e.lon, e.lat]) < 0.3)).slice(0, 12);
+        if (shut.length && !body?.track && shun?.closures !== false) {
+          const all = await roadEvents(boxOf(done.route.coords), 5000);
+          const ids = new Set(shut.map((e) => e.id));
+          avoidGround(all.events.filter((e) => ids.has(e.id)).map(closedGround));
+          const again = await plan(body);
+          avoidGround([]);
+          if ('route' in again) {
+            done = again;
+            on = await eventsFor(again.route.coords);
+            again.route.wentRound = shut.length;
+          }
+        }
+        if ('route' in done) {
+          done.route.events = on;
+          for (const o of done.route.others ?? []) o.events = await eventsFor(o.coords);
+        }
+      } catch (e) {
+        console.error('road events left out of this plan:', e instanceof Error ? e.message : e);
+      }
+    }
     // A place the roads do not reach (a cape, a hut, a beach): the ride ends
     // on the nearest road and the rider is told how far the walk is.
     if ('route' in done && body?.mode === 'ab' && !body?.ironbutt && !body?.track && points.length === 2) {
@@ -83,7 +126,18 @@ export async function planRoute(body: any, allMaps = false, patient = false): Pr
       if (m >= 150) done.route.walkM = Math.round(m / 10) * 10;
     }
     return done;
-  }, patient);
+  }, patient, left);
+}
+
+// "Another loop": the loops already shown, as encoded lines (lib/pathCode).
+// At most 12, each at most 20,000 points.
+function shownLoops(body: any): LonLat[][] {
+  if (!Array.isArray(body?.avoid)) return [];
+  return body.avoid
+    .filter((x: unknown): x is string => typeof x === 'string' && x.length < 200_000)
+    .slice(-12)
+    .map((x: string) => decodePath(x))
+    .filter((p: LonLat[]) => p.length > 1);
 }
 
 async function plan(body: any): Promise<PlanOutcome> {
@@ -124,6 +178,7 @@ async function plan(body: any): Promise<PlanOutcome> {
         bbox,
         roads: [],
         kmByDigits: [km, 0, 0, 0, 0],
+        unpaved: [[0, Math.round(km * 10) / 10]], // a track as drawn: taken as off the tarmac throughout
         scenery: null,
         steps: [
           { at: 0, sign: 0, name: '', ref: '' },
@@ -218,7 +273,7 @@ async function plan(body: any): Promise<PlanOutcome> {
       if (!isPoint(body?.end)) return { error: 'Set a destination', status: 400 };
       Object.assign(weights, { fast: TOTAL, scenery: 0, curvy: 0, sights: 0 });
       const direct = await routeAtoB(body.start, body.end, weights, gravel, heading);
-      if (!direct) return { error: 'No route between these points on the map', status: 404 };
+      if (!direct) return searchGaveUp() ? TOO_LONG : { error: 'No route between these points on the map', status: 404 };
       // The ride runs from a fuel station to a fuel station: the receipts that
       // start and stop the clock. It starts at the one nearest the start. Its
       // destination is the last fuel station of the ride: the one on the way
@@ -474,7 +529,7 @@ async function plan(body: any): Promise<PlanOutcome> {
         const hours = num(body.target?.hours, 0.5, 24);
         const km = num(body.target?.km, 20, 2000);
         const seed = Math.floor(num(body.seed, 0, 1e6) ?? 0);
-        route = await routeLoopThrough(body.start, pts, hours != null ? { hours } : km != null ? { km } : null, weights, gravel, seed);
+        route = await routeLoopThrough(body.start, pts, hours != null ? { hours } : km != null ? { km } : null, weights, gravel, seed, shownLoops(body));
       } else {
         if (!isPoint(body?.end)) return { error: 'Set a destination', status: 400 };
         route = await routeVia([body.start, ...pts, body.end], weights, gravel, heading, pts);
@@ -486,13 +541,16 @@ async function plan(body: any): Promise<PlanOutcome> {
       const km = num(body.target?.km, 20, 2000);
       if (hours == null && km == null) return { error: 'Set a time or a distance', status: 400 };
       const seed = Math.floor(num(body.seed, 0, 1e6) ?? 0);
-      route = await routeRoundTrip(body.start, hours != null ? { hours } : { km: km! }, weights, gravel, seed);
+      route = await routeRoundTrip(body.start, hours != null ? { hours } : { km: km! }, weights, gravel, seed, shownLoops(body));
       if (!route) return { error: 'No loop found from here on the loaded map', status: 404 };
     } else {
       if (!isPoint(body?.end)) return { error: 'Set a destination', status: 400 };
       route = await routeAtoB(body.start, body.end, weights, gravel, heading);
-      if (!route) return { error: 'No route between these points on the map', status: 404 };
+      if (!route) return searchGaveUp() ? TOO_LONG : { error: 'No route between these points on the map', status: 404 };
     }
+    // other loops the planner found, shown beside this one to pick from (round rides only)
+    const { others: alts, ...main } = route as RouteResult & { others?: RouteResult[] };
+    route = main;
     let planned = withStops(route, bike, userFills, stops);
 
     // Planned fuel stations that are off the line: send the route to the
@@ -526,10 +584,14 @@ async function plan(body: any): Promise<PlanOutcome> {
         planned.fuel.warning,
       );
     }
+    if (alts?.length && !iron) planned.others = alts.map((o) => withStops(o, bike, userFills, stops));
     return { route: planned };
   } catch (e) {
     if ((e as Error)?.message === 'ROUTING_SLOW')
-      return { error: 'This ride took too long to plan. Move the sliders toward Fast, or plan it in two parts.', status: 504 };
+      return TOO_LONG;
+    if ((e as Error)?.message === 'ROUTING_BUSY') return { error: 'Many riders are planning right now. Try again in a moment.', status: 429 };
+    if ((e as Error)?.message === 'ROUTING_LEFT') return { error: 'The plan was stopped.', status: 499 };
+    console.error('plan failed:', e); // anything else lands here: the server log tells which
     return { error: 'Routing engine is not running', status: 503 };
   }
 }

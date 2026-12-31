@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MotoNav</string>
+    <string name="title_activity_main">MotoNav</string>
+    <string name="package_name">app.motonav</string>
+    <string name="custom_url_scheme">app.motonav</string>
+</resources>

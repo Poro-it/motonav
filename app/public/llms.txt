@@ -1,6 +1,6 @@
 # MotoNav
 
-> MotoNav is a motorcycle route planner and navigation app that runs in a phone's browser. It plans rides by curves, views and fuel range, speaks the turns, and keeps a planned ride on the phone so it works with no signal. Maps cover Finland and Estonia. It is invite only for now.
+> MotoNav is a motorcycle route planner and navigation app that runs in a phone's browser. It plans rides by curves, views and fuel range, speaks the turns, and keeps a planned ride on the phone so it works with no signal. Maps cover Finland, Estonia, Latvia and Lithuania, with more of Europe being added. It is invite only for now.
 
 ## What it does
 
@@ -17,7 +17,7 @@
 
 - Address: https://motonav.app/
 - Runs in the browser and installs to the home screen; there is no app-store app.
-- Maps: Finland and Estonia, free to use. More of Europe is planned for members.
+- Maps: Finland, Estonia, Latvia and Lithuania, free to use. More of Europe is being added; the front page lists every country and who can ride it.
 - Accounts: by invitation from a rider who already uses it.
 - Map data: OpenStreetMap contributors. Routing: GraphHopper. Map drawing: OpenFreeMap.
 

@@ -21,7 +21,14 @@ function tooMany(ip: string) {
 export async function POST(req: Request) {
   const done = new NextResponse(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
   if (!hasDatabase() || process.env.SITE_STATS === 'off') return done;
-  const host = (req.headers.get('x-forwarded-host') || req.headers.get('host') || '').split(':')[0];
+  // our own address from the settings where there is one: a forwarded-host header is whatever the sender wrote
+  let host = '';
+  try {
+    host = process.env.APP_URL ? new URL(process.env.APP_URL).hostname : '';
+  } catch {
+    /* a bad setting: fall back to the request */
+  }
+  host ||= (req.headers.get('host') || '').split(':')[0];
   let from = '';
   try {
     from = new URL(req.headers.get('origin') || '').hostname;

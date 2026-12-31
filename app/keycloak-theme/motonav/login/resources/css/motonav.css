@@ -1,0 +1,63 @@
+/* MotoNav's sign-in pages: Keycloak's own, in the app's dark look, so signing in from the
+   Android app or the site feels like part of the app. Colours are the app's (app/app/globals.css). */
+:root {
+  --mn-bg: #10151f;
+  --mn-panel: #161d2b;
+  --mn-line: #2a3447;
+  --mn-text: #f2f5fa;
+  --mn-muted: #93a0b5;
+  --mn-accent: #ff6a1a;
+  --mn-accent-text: #1a0d04;
+  --mn-error: #ff8f85;
+  --mn-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mn-logo: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 512 512%22%3E %3Crect width=%22512%22 height=%22512%22 fill=%22%2310151f%22/%3E %3Cpath d=%22M96 400 C 150 300%2C 250 330%2C 280 250 S 360 150%2C 416 112%22 fill=%22none%22 stroke=%22%23ff6a1a%22 stroke-width=%2244%22 stroke-linecap=%22round%22/%3E %3Cpath d=%22M256 150 L330 330 L256 292 L182 330 Z%22 fill=%22%23ffffff%22 stroke=%22%2310151f%22 stroke-width=%2214%22 stroke-linejoin=%22round%22/%3E %3C/svg%3E");
+  --pf-v5-global--FontFamily--text: var(--mn-font);
+  --pf-v5-global--FontFamily--heading: var(--mn-font);
+}
+html, body { overflow-x: clip; background: var(--mn-bg) !important; color: var(--mn-text); font-family: var(--mn-font); -webkit-tap-highlight-color: transparent; }
+.login-pf body, .pf-v5-c-login { background: var(--mn-bg) !important; background-image: none !important; }
+.pf-v5-c-login::before, .pf-v5-c-login::after { display: none !important; }
+.pf-v5-c-login { min-height: 100dvh; align-items: start; }
+.pf-v5-c-login__container { width: 100%; max-width: 28rem; margin: 0 auto; padding: 0 20px calc(24px + env(safe-area-inset-bottom)); grid-template-columns: 1fr !important; grid-template-areas: "header" "main" "footer" !important; }
+
+/* the app's logo over its name, as on the home screen */
+.pf-v5-c-login__header { padding: calc(40px + env(safe-area-inset-top)) 0 8px; margin: 0; }
+#kc-header-wrapper { display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--mn-text); font-family: var(--mn-font); font-size: 28px; font-weight: 800; line-height: 1.1; letter-spacing: 0; text-transform: none; padding: 0; }
+#kc-header-wrapper::before { content: ""; width: 88px; height: 88px; border-radius: 22px; background: var(--mn-logo) center / cover no-repeat; }
+
+.pf-v5-c-login__main { background: transparent !important; box-shadow: none !important; margin: 0; padding: 0; color: var(--mn-text); }
+.pf-v5-c-login__main-header { padding: 24px 0 8px; display: block; }
+.pf-v5-c-login__main-body, .pf-v5-c-login__main-footer { padding: 0; }
+.pf-v5-c-title, #kc-page-title { color: var(--mn-text); font-family: var(--mn-font); font-size: 22px; font-weight: 700; text-align: center; }
+
+.pf-v5-c-form { gap: 18px; }
+.pf-v5-c-form__label-text { color: var(--mn-muted); font-size: 15px; font-weight: 600; }
+.pf-v5-c-form__label-required { color: var(--mn-muted); }
+.pf-v5-c-form-control { background: var(--mn-panel) !important; border: 1px solid var(--mn-line) !important; border-radius: 12px; min-height: 52px; color: var(--mn-text); }
+.pf-v5-c-form-control::before, .pf-v5-c-form-control::after { border: 0 !important; }
+.pf-v5-c-form-control > input { color: var(--mn-text); background: transparent; font-size: 17px; min-height: 50px; padding: 0 14px; caret-color: var(--mn-accent); }
+.pf-v5-c-form-control:focus-within { border-color: var(--mn-accent) !important; }
+/* the field's own border shows focus: no second frame inside it */
+.pf-v5-c-form-control > input:focus-visible { outline: none; }
+.pf-v5-c-input-group { gap: 8px; }
+.pf-v5-c-button.pf-m-control { min-width: 52px; min-height: 52px; border-radius: 12px; background: var(--mn-panel); color: var(--mn-muted); }
+.pf-v5-c-button.pf-m-control::after { border: 1px solid var(--mn-line); border-radius: 12px; }
+
+.pf-v5-c-check__label { color: var(--mn-muted); font-size: 16px; }
+.pf-v5-c-check__input { width: 20px; height: 20px; accent-color: var(--mn-accent); }
+
+.pf-v5-c-button.pf-m-primary { min-height: 54px; border-radius: 12px; background: var(--mn-accent) !important; color: var(--mn-accent-text) !important; font-family: var(--mn-font); font-size: 18px; font-weight: 800; }
+.pf-v5-c-button.pf-m-primary:hover { filter: brightness(1.08); }
+.pf-v5-c-button.pf-m-primary:active { transform: scale(0.99); }
+.pf-v5-c-button.pf-m-secondary, .pf-v5-c-button.pf-m-link { color: var(--mn-text); }
+
+a, .pf-v5-c-button.pf-m-link { color: var(--mn-accent); font-weight: 600; text-decoration: none; }
+a:hover { text-decoration: underline; }
+.pf-v5-c-helper-text__item-text, .kc-feedback-text, #input-error-username, #input-error-password { color: var(--mn-error); }
+.pf-v5-c-alert { background: var(--mn-panel); border-radius: 12px; color: var(--mn-text); box-shadow: none; }
+.pf-v5-c-alert__title { color: var(--mn-text); }
+#kc-info, #kc-registration, .pf-v5-c-login__main-footer-band { background: transparent !important; color: var(--mn-muted); border: 0; }
+.pf-v5-c-login__footer, .pf-v5-c-login__footer a { color: var(--mn-muted); }
+
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--mn-accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .pf-v5-c-button.pf-m-primary:active { transform: none; } }

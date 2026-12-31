@@ -9,6 +9,9 @@
 #    does not inherit it.)
 #  - HTTP/2, no nginx version in answers
 #  - www over plain http goes to the bare name in one hop
+#  - the upgrade page (upgrade-page.sh) carries the same safety headers as every other answer: its
+#    block has add_header lines of its own, so it had lost them
+#  - the follow link's data address has a request limit of its own
 #  - the sign-in address: its front door leads to the site, and search engines are told to stay out
 set -euo pipefail
 DOMAIN="${1:-motonav.app}"
@@ -17,6 +20,7 @@ map $http_referer $ref_noargs { default "-"; "~^(?<r>[^?]+)" $r; }
 log_format noargs '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent "$ref_noargs" "$http_user_agent"';
 CONF
 sed -i '/Strict-Transport-Security/d' /etc/nginx/conf.d/motonav-limits.conf
+grep -q 'zone=follow' /etc/nginx/conf.d/motonav-limits.conf || echo 'limit_req_zone $binary_remote_addr zone=follow:10m rate=60r/m;' >> /etc/nginx/conf.d/motonav-limits.conf
 # Ubuntu's nginx.conf sets server_tokens itself: turn that one off
 sed -i -E 's/^([[:space:]]*)#?[[:space:]]*server_tokens[[:space:]]+[a-z]+;/\1server_tokens off;/' /etc/nginx/nginx.conf
 cd /etc/nginx/sites-available
@@ -28,6 +32,9 @@ MARK = ' # mn-harden'
 HSTS = '  add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;' + MARK
 for name in ('motonav', 'motonav-id', 'motonav-www'):
     text = open(name).read()
+    # a marked line whose quoted text runs over several lines (the robots.txt answer) goes as a whole:
+    # dropping only its last line left an open quote, and nginx refused the second run
+    text = re.sub(r'(?m)^[^\n"]*"[^"\n]*\n[^"]*"; \}' + re.escape(MARK) + r'\n?', '', text)
     lines = [l for l in text.split('\n') if not l.endswith(MARK)]
     text = '\n'.join(lines)
     blocks = re.split(r'(?m)^(?=server \{)', text)
@@ -41,6 +48,17 @@ for name in ('motonav', 'motonav-id', 'motonav-www'):
             add.append('  http2 on;' + MARK)
             if name != 'motonav-id':  # Keycloak sends its own HSTS
                 add.append(HSTS)
+            if name == 'motonav':
+                # the upgrade page: a block with add_header lines inherits none from above, so they are repeated in it
+                b = re.sub(r'(location = /upgrade\.html \{ root /var/www/motonav; internal;)[^}]*\}',
+                           r'\1 add_header Cache-Control no-store always; add_header Retry-After 30 always;'
+                           r' add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;'
+                           r' add_header X-Content-Type-Options nosniff always; add_header X-Frame-Options DENY always;'
+                           r' add_header Referrer-Policy no-referrer always; }', b)
+                # the follow link is open to anyone who holds it: its data address gets a limit of its own
+                m = re.search(r'(?m)^\s*location / \{ ([^\n]*) \}\s*$', b)
+                if m:
+                    add.append('  location /api/follow/ { limit_req zone=follow burst=30 nodelay; ' + m.group(1) + ' }' + MARK)
             if name == 'motonav-id':
                 add.append('  location = / { return 302 https://%s/; }' % domain + MARK)
                 add.append('  location = /robots.txt { default_type text/plain; return 200 "User-agent: *\nDisallow: /\n"; }' + MARK)

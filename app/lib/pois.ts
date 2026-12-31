@@ -5,7 +5,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 type LonLat = [number, number];
-type Row = [number, number, string, string, number, number?, number?]; // lon, lat, kind, name, flag, rank (sights), in a big town
+// lon, lat, kind, name, flag, rank (sights), in a big town, a sight's names in other languages (routing/sight_names.py)
+type Row = [number, number, string, string, number, number?, number?, Record<string, string>?];
 // Shown inside a big town too; everything else there is left out, so the
 // places out on the road are the ones a rider finds.
 const IN_TOWN_TOO = new Set(['fuel', 'camera', 'fire', 'laavu', 'hut']);
@@ -20,6 +21,7 @@ export type Poi = {
   open24?: boolean; // fuel only
   town?: boolean; // fuel only: inside a big town
   rank?: number; // sights: 1 local, 2 known, 3 famous
+  names?: Record<string, string>; // sights: their own names in en/fi/et, where they differ (the app picks one)
 };
 export type FuelPlan = {
   stops: (Poi & { sinceLastKm: number })[];
@@ -148,6 +150,7 @@ export function poisAlong(coords: LonLat[]): Poi[] {
       offKm: Math.round(b.offKm * 100) / 100,
       ...(r[2] === 'fuel' ? { open24: r[4] === 1, ...(r[6] === 1 ? { town: true } : {}) } : {}),
       ...(r[5] ? { rank: r[5] } : {}),
+      ...(r[7] ? { names: r[7] } : {}),
     }))
     .sort((a, b) => a.alongKm - b.alongKm);
 }

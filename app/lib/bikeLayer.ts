@@ -8,6 +8,15 @@ import * as maplibregl from 'maplibre-gl';
 
 type LonLat = [number, number];
 
+// A fork leg from the front axle (y, z) up and back towards the bars: `len` long,
+// leaning `rake` radians from upright. The front is -z, so the top lies further back (+z).
+// Gives the leg's middle and its tilt, as box() takes them.
+const forkLeg = (axleY: number, axleZ: number, len: number, rake: number): [number, number, number] => [
+  axleY + (len / 2) * Math.cos(rake),
+  axleZ + (len / 2) * Math.sin(rake),
+  rake,
+];
+
 // Metres; y is up, the front points to -z, the wheels stand on y = 0.
 function parts() {
   const g = new THREE.Group();
@@ -48,9 +57,9 @@ function buildCruiser(): THREE.Group {
   box(0.34, 0.1, 0.5, gloss, 0, 0.72, 0.28); // seat
   box(0.34, 0.12, 0.62, black, 0, 0.72, 0.78, 0.12); // rear fender
   box(0.3, 0.06, 0.5, black, 0, 0.71, -0.86); // front fender
-  for (const x of [-0.17, 0.17]) box(0.11, 0.8, 0.11, black, x, 0.7, -0.7, -0.42); // fat fork legs
-  box(0.36, 0.3, 0.2, gloss, 0, 1.0, -0.6, -0.42); // headlamp shell
-  drum(0.11, 0.06, mat(0xf2f4f7, { emissive: 0x555555 }), 0, 1.0, -0.71, true); // lamp
+  for (const x of [-0.17, 0.17]) box(0.11, 0.9, 0.11, black, x, ...forkLeg(0.34, -0.86, 0.9, 0.5)); // fat fork legs, raked out like a cruiser's
+  box(0.36, 0.3, 0.2, gloss, 0, 1.0, -0.62); // headlamp shell, in front of the fork
+  drum(0.11, 0.06, mat(0xf2f4f7, { emissive: 0x555555 }), 0, 1.0, -0.73, true); // lamp
   box(1.0, 0.05, 0.06, black, 0, 1.14, -0.36); // wide bars
   for (const x of [-0.5, 0.5]) box(0.05, 0.05, 0.22, black, x, 1.14, -0.26); // grips
   for (const y of [0.3, 0.44]) drum(0.06, 1.1, black, 0.3, y, 0.45, true); // twin pipes
@@ -79,9 +88,9 @@ function buildTourer(): THREE.Group {
   box(0.4, 0.12, 0.5, black, 0, 0.78, 0.22); // rider's seat
   box(0.42, 0.14, 0.34, black, 0, 0.86, 0.6); // passenger seat
   box(0.34, 0.07, 0.5, grey, 0, 0.72, -0.9); // front fender
-  for (const x of [-0.16, 0.16]) box(0.1, 0.78, 0.1, black, x, 0.7, -0.72, -0.4); // fork legs
-  // the fairing: wide, on the forks, a lamp in the middle and one each side
-  box(0.9, 0.42, 0.26, grey, 0, 1.12, -0.74, -0.3);
+  for (const x of [-0.16, 0.16]) box(0.1, 0.85, 0.1, black, x, ...forkLeg(0.34, -0.9, 0.85, 0.45)); // fork legs
+  // the fairing: wide, on the forks, leaning back with them, a lamp in the middle and one each side
+  box(0.9, 0.42, 0.26, grey, 0, 1.12, -0.74, 0.3);
   box(0.92, 0.05, 0.27, red, 0, 1.3, -0.69, -0.3); // stripe along its top edge
   box(0.62, 0.34, 0.03, mat(0x30363f, { transparent: true, opacity: 0.6 }), 0, 1.5, -0.66, 0.3); // dark screen
   drum(0.12, 0.06, mat(0xf2f4f7, { emissive: 0x555555 }), 0, 1.08, -0.9, true); // headlamp
@@ -139,7 +148,7 @@ function buildSport(): THREE.Group {
   box(0.24, 0.12, 0.52, white, 0, 0.96, 0.56, 0.3); // tail, rising
   box(0.25, 0.04, 0.3, red, 0, 1.06, 0.66, 0.3);
   box(0.12, 0.05, 0.3, black, 0, 0.82, 0.86, -0.2); // plate hanger
-  for (const x of [-0.12, 0.12]) box(0.08, 0.62, 0.08, mat(0xc8a13a), x, 0.6, -0.6, -0.42); // fork legs
+  for (const x of [-0.12, 0.12]) box(0.08, 0.7, 0.08, mat(0xc8a13a), x, ...forkLeg(0.31, -0.72, 0.7, 0.42)); // fork legs, up to the clip-ons
   for (const x of [-0.27, 0.27]) box(0.24, 0.04, 0.06, black, x, 0.96, -0.5, 0); // clip-on bars
   drum(0.075, 0.52, titan, 0.24, 0.46, 0.42, true); // silencer on the right
   box(0.14, 0.04, 0.03, mat(0xff2a2a, { emissive: 0xaa0000 }), 0, 1.1, 0.82); // tail light
@@ -168,9 +177,9 @@ function buildNaked(): THREE.Group {
   box(0.3, 0.08, 0.36, black, 0, 0.86, 0.2); // seat
   box(0.24, 0.1, 0.42, red, 0, 0.96, 0.52, 0.28); // short tail
   box(0.12, 0.05, 0.3, black, 0, 0.84, 0.8, -0.2); // plate hanger
-  for (const x of [-0.12, 0.12]) box(0.08, 0.74, 0.08, gold, x, 0.66, -0.62, -0.42); // fork legs
-  box(0.26, 0.2, 0.14, dark, 0, 0.98, -0.72, -0.3); // small lamp unit
-  drum(0.08, 0.04, mat(0xf2f4f7, { emissive: 0x555555 }), 0, 0.98, -0.8, true);
+  for (const x of [-0.12, 0.12]) box(0.08, 0.8, 0.08, gold, x, ...forkLeg(0.31, -0.74, 0.8, 0.42)); // fork legs, up to the bar
+  box(0.26, 0.2, 0.14, dark, 0, 0.95, -0.6); // small lamp unit, in front of the fork tops
+  drum(0.08, 0.04, mat(0xf2f4f7, { emissive: 0x555555 }), 0, 0.95, -0.68, true);
   box(0.2, 0.03, 0.14, red, 0, 0.72, -0.76); // front fender
   box(0.8, 0.045, 0.05, black, 0, 1.12, -0.44); // wide flat bar
   for (const x of [-0.4, 0.4]) box(0.05, 0.14, 0.05, black, x, 1.2, -0.44); // mirrors
@@ -209,8 +218,8 @@ function buildAdventure(): THREE.Group {
   box(0.5, 0.3, 0.62, black, 0, 0.98, -0.24); // tank
   box(0.3, 0.1, 0.72, dark, 0, 0.9, 0.42); // seat
   box(0.2, 0.09, 0.42, black, 0, 0.98, -0.82, 0.12); // beak
-  box(0.1, 0.8, 0.1, alu, -0.11, 0.7, -0.64, -0.38); // fork legs
-  box(0.1, 0.8, 0.1, alu, 0.11, 0.7, -0.64, -0.38);
+  box(0.1, 0.85, 0.1, alu, -0.11, ...forkLeg(0.33, -0.78, 0.85, 0.45)); // fork legs
+  box(0.1, 0.85, 0.1, alu, 0.11, ...forkLeg(0.33, -0.78, 0.85, 0.45));
   box(0.86, 0.05, 0.06, dark, 0, 1.17, -0.44); // handlebar
   box(0.42, 0.46, 0.03, mat(0x9fb4c8, { transparent: true, opacity: 0.55 }), 0, 1.38, -0.6, 0.35); // screen
   // luggage: two side boxes and a top box, each with a lighter lid
@@ -222,6 +231,12 @@ function buildAdventure(): THREE.Group {
   box(0.47, 0.04, 0.43, alu, 0, 1.29, 0.92);
   box(0.2, 0.07, 0.04, mat(0xff2a2a, { emissive: 0xaa0000 }), 0, 0.86, 1.02); // tail light
   return g;
+}
+
+// One model by its kind, for the garage previews (components/BikeModel.tsx).
+export const BIKE_KINDS = ['adventure', 'tourer', 'cruiser', 'sport', 'naked'] as const;
+export function buildBikeModel(kind: string): THREE.Group {
+  return kind === 'cruiser' ? buildCruiser() : kind === 'tourer' ? buildTourer() : kind === 'sport' ? buildSport() : kind === 'naked' ? buildNaked() : buildAdventure();
 }
 
 const BIKE_LENGTH = 2.2;
@@ -256,7 +271,9 @@ export function createBikeLayer(id = 'rider-bike') {
     },
     render(_gl, args) {
       if (!renderer || !state.shown) return;
-      const at = maplibregl.MercatorCoordinate.fromLngLat(state.pos, 0);
+      // With the 3D ground on, the bike stands on it: at sea level it would be
+      // buried under the hills and never seen.
+      const at = maplibregl.MercatorCoordinate.fromLngLat(state.pos, map?.queryTerrainElevation(state.pos) ?? 0);
       const s = at.meterInMercatorCoordinateUnits() * state.scale;
       // model: y up, front to -z  ->  map: x east, y south, z up
       const local = new THREE.Matrix4()

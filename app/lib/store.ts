@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SavedPlace, SavedRoute } from './favorites';
-import { q } from './db';
+import { q, tx, type Tx } from './db';
 import type { User } from './session';
 
 const DIR = join(process.cwd(), 'user-data');
@@ -109,32 +109,57 @@ export async function listFor(u: User): Promise<Index> {
 export async function getRouteFor(u: User, id: string): Promise<SavedRoute | null> {
   if (isLocal(u)) return getRoute(id);
   if (!validId(id)) return null;
-  return (await q<{ body: SavedRoute }>(`SELECT body FROM routes WHERE user_id = $1 AND id = $2`, [u.id, id])).rows[0]?.body ?? null;
+  const body = (await q<{ body: unknown }>(`SELECT body FROM routes WHERE user_id = $1 AND id = $2`, [u.id, id])).rows[0]?.body;
+  return looksLikeRoute(body) ? body : null;
+}
+
+// What is read back from the database is checked for the parts the app cannot do without
+// (the POST in api/favorites rebuilt it field by field when it was saved, but rows outlive code).
+function looksLikeRoute(v: unknown): v is SavedRoute {
+  if (!v || typeof v !== 'object') return false;
+  const r = v as Partial<SavedRoute>;
+  const c = r.route?.coords;
+  return typeof r.id === 'string' && (r.mode === 'ab' || r.mode === 'round') && Array.isArray(r.start) && Array.isArray(c) && c.length >= 2 && Array.isArray(c[0]);
+}
+
+// The count and the write in one transaction, with the rider's own row locked: two saves at the same
+// moment are taken one after the other, so neither can slip past the limit.
+async function underLimit(u: User, table: 'routes' | 'places', id: string, max: number, write: (t: Tx) => Promise<unknown>) {
+  return tx(async (t) => {
+    await t(`SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, [u.id]);
+    const n = +(await t<{ n: string }>(`SELECT count(*) AS n FROM ${table} WHERE user_id = $1 AND id <> $2`, [u.id, id])).rows[0].n;
+    if (n >= max) return false;
+    await write(t);
+    return true;
+  });
 }
 
 export async function saveRouteFor(u: User, route: SavedRoute): Promise<Index | { error: string }> {
   if (isLocal(u)) return saveRoute(route);
   if (!validId(route.id)) return { error: 'Bad id' };
-  const count = +(await q<{ n: string }>(`SELECT count(*) AS n FROM routes WHERE user_id = $1 AND id <> $2`, [u.id, route.id])).rows[0].n;
-  if (count >= MAX_ROUTES) return { error: `Limit of ${MAX_ROUTES} saved routes reached. Delete one first.` };
   const summary: RouteSummary = { id: route.id, name: route.name, savedAt: route.savedAt, mode: route.mode, km: route.route.km, hours: route.route.hours };
-  await q(
-    `INSERT INTO routes (user_id, id, summary, body) VALUES ($1, $2, $3, $4)
-     ON CONFLICT (user_id, id) DO UPDATE SET summary = EXCLUDED.summary, body = EXCLUDED.body, saved_at = now()`,
-    [u.id, route.id, JSON.stringify(summary), JSON.stringify(route)],
+  const saved = await underLimit(u, 'routes', route.id, MAX_ROUTES, (t) =>
+    t(
+      `INSERT INTO routes (user_id, id, summary, body) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, id) DO UPDATE SET summary = EXCLUDED.summary, body = EXCLUDED.body, saved_at = now()`,
+      [u.id, route.id, JSON.stringify(summary), JSON.stringify(route)],
+    ),
   );
+  if (!saved) return { error: `Limit of ${MAX_ROUTES} saved routes reached. Delete one first.` };
   return listFor(u);
 }
 
 export async function savePlaceFor(u: User, place: SavedPlace): Promise<Index | { error: string }> {
   if (isLocal(u)) return savePlace(place);
   if (!validId(place.id)) return { error: 'Bad id' };
-  const count = +(await q<{ n: string }>(`SELECT count(*) AS n FROM places WHERE user_id = $1 AND id <> $2`, [u.id, place.id])).rows[0].n;
-  if (count >= MAX_PLACES) return { error: `Limit of ${MAX_PLACES} saved places reached. Delete one first.` };
-  await q(
-    `INSERT INTO places (user_id, id, body) VALUES ($1, $2, $3) ON CONFLICT (user_id, id) DO UPDATE SET body = EXCLUDED.body, saved_at = now()`,
-    [u.id, place.id, JSON.stringify(place)],
+  const saved = await underLimit(u, 'places', place.id, MAX_PLACES, (t) =>
+    t(`INSERT INTO places (user_id, id, body) VALUES ($1, $2, $3) ON CONFLICT (user_id, id) DO UPDATE SET body = EXCLUDED.body, saved_at = now()`, [
+      u.id,
+      place.id,
+      JSON.stringify(place),
+    ]),
   );
+  if (!saved) return { error: `Limit of ${MAX_PLACES} saved places reached. Delete one first.` };
   return listFor(u);
 }
 
@@ -195,4 +220,99 @@ export async function saveRideFor(u: User, line: unknown, progress: unknown): Pr
 export async function dropRideFor(u: User) {
   if (isLocal(u)) rmSync(RIDE, { force: true });
   else await q(`DELETE FROM rides WHERE user_id = $1`, [u.id]);
+}
+
+// --- recorded rides: where the rider really went, to be played back ---
+
+const LOGS = join(DIR, 'recordings');
+const MAX_RECORDINGS = 300;
+type Recorded = { id: string } & Record<string, unknown>;
+const summaryOf = ({ pts: _pts, ...rest }: Recorded & { pts?: unknown }) => rest;
+
+export async function listRecordingsFor(u: User): Promise<Recorded[]> {
+  if (isLocal(u)) {
+    try {
+      return JSON.parse(readFileSync(join(LOGS, 'index.json'), 'utf8'));
+    } catch {
+      return [];
+    }
+  }
+  return (await q<{ summary: Recorded }>(`SELECT summary FROM recordings WHERE user_id = $1 ORDER BY saved_at DESC`, [u.id])).rows.map((r) => r.summary);
+}
+
+export async function getRecordingFor(u: User, id: string): Promise<Recorded | null> {
+  if (!validId(id)) return null;
+  if (isLocal(u)) {
+    try {
+      return JSON.parse(readFileSync(join(LOGS, `${id}.json`), 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+  return (await q<{ body: Recorded }>(`SELECT body FROM recordings WHERE user_id = $1 AND id = $2`, [u.id, id])).rows[0]?.body ?? null;
+}
+
+export async function saveRecordingFor(u: User, rec: Recorded): Promise<{ ok: true } | { error: string }> {
+  if (!validId(rec.id)) return { error: 'Bad id' };
+  const full = `Limit of ${MAX_RECORDINGS} recorded rides reached. Delete one first.`;
+  if (isLocal(u)) {
+    const others = (await listRecordingsFor(u)).filter((r) => r.id !== rec.id);
+    if (others.length >= MAX_RECORDINGS) return { error: full };
+    mkdirSync(LOGS, { recursive: true });
+    writeJson(join(LOGS, `${rec.id}.json`), rec);
+    writeJson(join(LOGS, 'index.json'), [summaryOf(rec), ...others]);
+    return { ok: true };
+  }
+  const count = +(await q<{ n: string }>(`SELECT count(*) AS n FROM recordings WHERE user_id = $1 AND id <> $2`, [u.id, rec.id])).rows[0].n;
+  if (count >= MAX_RECORDINGS) return { error: full };
+  await q(
+    `INSERT INTO recordings (user_id, id, summary, body) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (user_id, id) DO UPDATE SET summary = EXCLUDED.summary, body = EXCLUDED.body`,
+    [u.id, rec.id, JSON.stringify(summaryOf(rec)), JSON.stringify(rec)],
+  );
+  return { ok: true };
+}
+
+// Every recorded ride's line and start, for the rider's ridden roads (lib/ridden.ts).
+// A planned route marked as ridden counts too, until the rider unticks it (counted: false).
+export async function recordingLinesFor(u: User): Promise<{ id: string; startedAt: string; pts: number[] }[]> {
+  if (isLocal(u)) {
+    const out: { id: string; startedAt: string; pts: number[] }[] = [];
+    for (const r of (await listRecordingsFor(u)).filter((x) => x.counted !== false)) {
+      const rec = await getRecordingFor(u, r.id);
+      if (rec && Array.isArray(rec.pts)) out.push({ id: r.id, startedAt: String(rec.startedAt ?? ''), pts: rec.pts as number[] });
+    }
+    return out;
+  }
+  return (
+    await q<{ id: string; started: string; pts: number[] }>(`SELECT id, body->>'startedAt' AS started, body->'pts' AS pts FROM recordings WHERE user_id = $1 AND coalesce(summary->>'counted', 'true') <> 'false'`, [u.id])
+  ).rows.map((r) => ({ id: r.id, startedAt: r.started ?? '', pts: r.pts }));
+}
+
+// A planned route kept as ridden: counted in the ridden roads or not (the rider's tick).
+export async function setRecordingCountedFor(u: User, id: string, counted: boolean): Promise<boolean> {
+  if (!validId(id)) return false;
+  if (isLocal(u)) {
+    const rec = await getRecordingFor(u, id);
+    if (!rec?.planned) return false;
+    const next = { ...rec, counted };
+    writeJson(join(LOGS, `${id}.json`), next);
+    writeJson(join(LOGS, 'index.json'), (await listRecordingsFor(u)).map((r) => (r.id === id ? summaryOf(next) : r)));
+    return true;
+  }
+  const r = await q(
+    `UPDATE recordings SET summary = jsonb_set(summary, '{counted}', to_jsonb($3::boolean)), body = jsonb_set(body, '{counted}', to_jsonb($3::boolean))
+     WHERE user_id = $1 AND id = $2 AND summary->>'planned' = 'true'`,
+    [u.id, id, counted],
+  );
+  return !!r.rowCount;
+}
+
+export async function dropRecordingFor(u: User, id: string) {
+  if (!validId(id)) return;
+  if (isLocal(u)) {
+    rmSync(join(LOGS, `${id}.json`), { force: true });
+    const rest = (await listRecordingsFor(u)).filter((r) => r.id !== id);
+    if (existsSync(LOGS)) writeJson(join(LOGS, 'index.json'), rest);
+  } else await q(`DELETE FROM recordings WHERE user_id = $1 AND id = $2`, [u.id, id]);
 }

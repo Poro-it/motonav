@@ -20,7 +20,7 @@ from pathlib import Path
 from shapely.geometry import mapping, shape
 from shapely.ops import unary_union
 
-CODES = {'finland': 'FI', 'sweden': 'SE', 'norway': 'NO', 'estonia': 'EE', 'latvia': 'LV', 'lithuania': 'LT', 'denmark': 'DK'}
+CODES = {'finland': 'FI', 'sweden': 'SE', 'norway': 'NO', 'estonia': 'EE', 'latvia': 'LV', 'lithuania': 'LT', 'denmark': 'DK', 'poland': 'PL', 'germany': 'DE'}
 BAND = 0.3  # degrees each side of a shared border
 
 

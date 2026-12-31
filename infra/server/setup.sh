@@ -95,6 +95,9 @@ http-host=127.0.0.1
 http-port=8180
 proxy-headers=xforwarded
 health-enabled=true
+# Sign-in events (a failed sign-in names the address and the IP) stay out of the system journal;
+# repeated failures are still locked out by Keycloak's own brute-force protection.
+log-level=INFO,org.keycloak.events:error
 CONF
 chmod 640 /opt/keycloak/conf/keycloak.conf
 chown -R keycloak:keycloak /opt/keycloak-$KC_VERSION
@@ -132,7 +135,7 @@ echo "== routing engines"
 # /etc/motonav/gh-north.env. STORE=MMAP reads the map from disk as rides need
 # it; STORE=RAM_STORE loads all of it (faster, and HEAP must then hold it).
 [ -f /etc/motonav/gh-north.env ] || printf 'PORT=8989
-HEAP=3g
+HEAP=6g
 STORE=MMAP
 ' > /etc/motonav/gh-north.env
 cat > /usr/local/bin/motonav-gh <<'CONF'
@@ -147,7 +150,7 @@ sed -e "s/port: 8989/port: $PORT/" -e "s/port: 8990/port: $((PORT + 1))/" -e "s/
 AREAS=()
 [ -d "$DATA/areas" ] && AREAS=(-Ddw.graphhopper.custom_areas.directory="$DATA/areas")
 cd "$DATA"
-exec java -Xmx"$HEAP" -Xms512m "${AREAS[@]}" \
+exec java -Xmx"$HEAP" -Xms512m -XX:+ExitOnOutOfMemoryError "${AREAS[@]}" \
   -Ddw.graphhopper.graph.location="$DATA/graph-$REGION-scored" \
   -Ddw.graphhopper.custom_models.directory=/srv/motonav/routing \
   -jar "$DATA/graphhopper-web-11.1.jar" server "$CONFIG"
@@ -190,8 +193,14 @@ AUTH_SECRET=$AUTH_SECRET
 GRAPHHOPPER_URL=http://127.0.0.1:8989
 FEEDBACK_TOKEN=$FEEDBACK_TOKEN
 CONF
+# Several copies of the app (later): put APP_COPIES=<n> here, the same on every copy. Each copy
+# then takes 1/n of the engine places, and group-ride positions pass between the copies through
+# Postgres LISTEN/NOTIFY (lib/groupPos.ts). Then also change the privacy page's group-ride row:
+# positions are passed between copies, still never written to a table.
 # SMTP_* lines in secrets.env (added by hand, see the vault note) switch invitations to email
 grep -q '^SMTP_HOST=' /etc/motonav/secrets.env && echo 'INVITE_BY_MAIL=1' >> /etc/motonav/app.env
+# the app sends its own notices (a new rider) through the same mail server, to NOTIFY_TO
+grep -q '^SMTP_HOST=' /etc/motonav/secrets.env && { grep -E '^SMTP_(HOST|PORT|USER|PASS|FROM)=' /etc/motonav/secrets.env; echo "NOTIFY_TO=info@$DOMAIN"; } >> /etc/motonav/app.env
 chown root:motonav /etc/motonav/app.env && chmod 640 /etc/motonav/app.env
 cat > /etc/systemd/system/motonav.service <<'CONF'
 [Unit]
@@ -240,7 +249,7 @@ $3
 CONF
   ln -sfn "/etc/nginx/sites-available/$1" "/etc/nginx/sites-enabled/$1"
 }
-PROXY='proxy_set_header Host $host; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto $scheme; proxy_http_version 1.1;'
+PROXY='proxy_set_header Host $host; proxy_set_header X-Forwarded-Host $host; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto $scheme; proxy_http_version 1.1;'
 # certbot rewrites these files to add TLS; on a second run they are left as certbot made them
 if ! grep -qs 'managed by Certbot' /etc/nginx/sites-available/motonav; then
 site motonav "$DOMAIN" "

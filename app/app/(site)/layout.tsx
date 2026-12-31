@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { Hanken_Grotesk, IBM_Plex_Mono, Newsreader } from 'next/font/google';
 import Beacon from '@/components/Beacon';
 import { SITE, SITE_DESCRIPTION, SITE_TITLE } from '@/lib/site';
+import { SHARE } from './facts';
 import './landing.css';
 
 // The typefaces are fetched when the site is built and served from our own
@@ -9,8 +10,6 @@ import './landing.css';
 const display = Hanken_Grotesk({ subsets: ['latin', 'latin-ext'], weight: ['500', '600'], variable: '--ff-display', display: 'swap' });
 const body = Newsreader({ subsets: ['latin', 'latin-ext'], weight: ['400', '500'], variable: '--ff-body', display: 'swap' });
 const outlier = IBM_Plex_Mono({ subsets: ['latin'], weight: ['400', '500'], variable: '--ff-outlier', display: 'swap' });
-
-const SHARE = { url: '/site/share.jpg', width: 1200, height: 630, alt: 'An empty road running into a green mountain valley, with the name MotoNav' };
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE),

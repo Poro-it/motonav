@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { SITE } from '@/lib/site';
 import { SiteFooter, SiteNav } from '../Chrome';
+import { freeCountries, listed, shareCard } from '../facts';
 
 const DESCRIPTION = 'MotoNav is built by Sami Porokka: a rider, a former road captain in Finland, and the one who reads every bug and wish riders send.';
 
@@ -8,8 +9,10 @@ export const metadata: Metadata = {
   title: 'The founder',
   description: DESCRIPTION,
   alternates: { canonical: '/founder' },
-  openGraph: { type: 'profile', url: '/founder', title: 'The founder of MotoNav', description: DESCRIPTION },
+  ...shareCard('/founder', 'The founder of MotoNav', DESCRIPTION, 'profile'),
 };
+// the Free row follows the countries open to every rider
+export const revalidate = 300;
 
 const LD = {
   '@context': 'https://schema.org',
@@ -34,8 +37,8 @@ const CAPTAIN: [string, string][] = [
   ['Bring everyone home', 'A new line back when you leave the route, with signal or without.'],
 ];
 
-const HELP: [string, string][] = [
-  ['Free', 'Finland, Estonia, Latvia and Lithuania cost nothing to ride.'],
+const HELP = (free: string[]): [string, string][] => [
+  ['Free', free.length ? `${listed(free)} cost nothing to ride.` : 'Every country open to every rider costs nothing to ride.'],
   ['Cost', 'Larger maps and more data need a larger server, and that costs more. If donations come later, they go to keeping the service running.'],
   ['Feedback', 'Tell me what is wrong and what you wish for. The button in the app comes straight to me, and I build from that list.'],
   ['Development', 'Riders who write code are welcome to help. The source is open on GitHub, at github.com/Poro-it/motonav, under the AGPL licence.'],
@@ -53,10 +56,11 @@ const Rows = ({ rows }: { rows: [string, string][] }) => (
   </dl>
 );
 
-export default function Founder() {
+export default async function Founder() {
+  const free = await freeCountries();
   return (
     <>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(LD).replace(/</g, '<') }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(LD).replace(/</g, '\\u003c') }} />
       <SiteNav />
       <main id="main">
         <section className="founder">
@@ -102,7 +106,7 @@ export default function Founder() {
               <h2>Made to help other riders.</h2>
               <p className="lead">A good day on the bike should not start with an hour of planning.</p>
             </div>
-            <Rows rows={HELP} />
+            <Rows rows={HELP(free)} />
           </div>
         </section>
 
@@ -114,6 +118,9 @@ export default function Founder() {
               <a className="btn btn--primary" href="/app">
                 Sign in
               </a>
+              <p className="close__signin">
+                Want to work together? Talk to me, Sami Porokka at Poro-IT OÜ: <a href="https://www.poro-it.com">poro-it.com</a>.
+              </p>
             </div>
           </div>
         </section>

@@ -2,12 +2,16 @@
 // (lib/store.ts) and the MCP. They used to live in the browser; the load
 // functions here only read that old copy so it can be moved to the server.
 import type { IronPlan } from './ironbutt';
+import type { RouteStop } from './plan';
+import type { FuelPlan, Poi } from './pois';
 import type { Weights } from './model';
 import type { Step } from './routing';
 
 type LonLat = [number, number];
 
 export type SavedPlace = { id: string; name: string; detail: string; point: LonLat };
+// The rider's home is the saved place with this id: one per rider, replaced when set again.
+export const HOME_ID = 'myhome';
 export type SavedRoute = {
   id: string;
   name: string;
@@ -37,6 +41,12 @@ export type SavedRoute = {
     // Made from a file the rider imported. Such a line may be someone else's
     // work (a trail's download terms, for one): it must never be shared on.
     imported?: boolean;
+    // Kept with the route so it opens with what it was planned with (routes saved before 2026-12-13 have none):
+    fuel?: FuelPlan & { planKm: number }; // the fuel stops for the bike it was planned for
+    pois?: Poi[]; // places along it: fuel, cafes, sights
+    stops?: RouteStop[]; // the stops the rider added
+    scenery?: number | null; // average scenery score 0..10
+    limits?: [number, number, number][]; // signed speed limits, [from km, to km, km/h]
   };
 };
 

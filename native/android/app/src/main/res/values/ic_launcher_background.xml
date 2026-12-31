@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#10151F</color>
+    <!-- the app's own background (the bg colour in app/app/globals.css), behind the start screen and the system bars -->
+    <color name="motonav_bg">#10151F</color>
+</resources>

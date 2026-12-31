@@ -5,15 +5,17 @@ import { createHash, randomBytes } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { hasDatabase, q } from './db';
-import type { IdClaims } from './oidc';
+import { appUrl, type IdClaims } from './oidc';
 
 export const COOKIE = 'mn_session';
 export const PENDING = 'mn_signin';
 const DAYS = 30;
 
 // `sub` is the rider's id in Keycloak; `admin` comes from the role there.
-export type User = { id: string; email: string; name: string; sub: string; admin: boolean };
-export const LOCAL: User = { id: 'local', email: '', name: 'Local rider', sub: '', admin: false };
+// `early`: an admin gave this rider early access on the Bikers tab (lib/mapAccess.ts)
+export type User = { id: string; email: string; name: string; sub: string; admin: boolean; early?: boolean };
+// LOCAL_ADMIN=1 (development only) makes the local rider an admin, to try admin-only features without sign-in.
+export const LOCAL: User = { id: 'local', email: '', name: 'Local rider', sub: '', admin: process.env.NODE_ENV !== 'production' && process.env.LOCAL_ADMIN === '1' };
 
 // Sign-in is on whenever this is a production server. In development it is on
 // when a database is configured, unless AUTH_DISABLED=1 says otherwise.
@@ -26,11 +28,33 @@ export async function currentUser(): Promise<User | null> {
   if (!authOn()) return LOCAL;
   const token = (await cookies()).get(COOKIE)?.value;
   if (!token || token.length > 100) return null;
-  const r = await q<User>(
-    `SELECT u.id, u.email, u.name, u.sub, u.admin FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1 AND s.expires > now()`,
+  const r = await q<User & { stale: boolean }>(
+    `SELECT u.id, u.email, u.name, u.sub, u.admin, s.checked < now() - interval '15 minutes' AS stale,
+            EXISTS (SELECT 1 FROM rider_levels r WHERE r.email = lower(u.email) AND r.early) AS early
+       FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1 AND s.expires > now()`,
     [sha(token)],
   );
-  return r.rows[0] ?? null;
+  const row = r.rows[0];
+  if (!row) return null;
+  const { stale, ...user } = row;
+  if (!stale) return user;
+  // Every 15 minutes the account is looked up in Keycloak: switched off there means signed out here,
+  // and the admin role is whatever it is there now. The first of several requests at once does the looking.
+  const mine = await q(`UPDATE sessions SET checked = now() WHERE id = $1 AND checked < now() - interval '15 minutes'`, [sha(token)]);
+  if (!mine.rowCount) return user;
+  const { riderNow } = await import('./keycloakAdmin');
+  const now = await riderNow(user.sub);
+  if (!now) {
+    // Keycloak did not answer: nobody is thrown out for that, and the next request asks again
+    await q(`UPDATE sessions SET checked = now() - interval '14 minutes' WHERE id = $1`, [sha(token)]).catch(() => {});
+    return user;
+  }
+  if (!now.enabled) {
+    await q(`DELETE FROM sessions WHERE user_id = $1`, [user.id]);
+    return null;
+  }
+  if (now.admin !== user.admin) await q(`UPDATE users SET admin = $2 WHERE id = $1`, [user.id, now.admin]);
+  return { ...user, admin: now.admin };
 }
 
 // For API routes: the rider, or the 401 answer to send back.
@@ -40,6 +64,24 @@ export async function rider(): Promise<User | NextResponse> {
   } catch {
     return NextResponse.json({ error: 'The account service is not answering' }, { status: 503 });
   }
+}
+
+// For admin API routes: the admin, or the answer to send back. Not signed in: 401 (the admin page
+// sends the rider to sign in again); signed in but no admin: 403. `change`: the request changes
+// something, so it must come from our own pages, not from a form on another site.
+export async function requireAdmin(req: Request, opts: { change?: boolean } = {}): Promise<User | NextResponse> {
+  const user = await rider();
+  if (user instanceof NextResponse) return user;
+  if (!authOn() || !user.admin) return NextResponse.json({ error: 'Admins only' }, { status: 403 });
+  if (opts.change && req.headers.get('origin') !== appUrl()) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  return user;
+}
+
+// The answer when the database (or another service) fails inside a route: JSON the app can read,
+// never Next's HTML error page. What went wrong goes to the server log only.
+export function serviceDown(where: string, e: unknown, status = 503) {
+  console.error(`${where}:`, e instanceof Error ? e.message : e);
+  return NextResponse.json({ error: 'The server could not do that just now. Try again in a minute.' }, { status });
 }
 
 export async function openSession(claims: IdClaims, idToken: string, roles: string[] = []) {

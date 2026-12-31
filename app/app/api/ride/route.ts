@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { isPoint, num } from '@/lib/plan';
-import { rider } from '@/lib/session';
+import { rider, serviceDown } from '@/lib/session';
 import { dropRideFor, getRideFor, saveRideFor } from '@/lib/store';
 
 // The rider's ride in progress, kept on the account so it can be continued on
@@ -14,8 +14,12 @@ const text = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, ma
 export async function GET() {
   const user = await rider();
   if (user instanceof NextResponse) return user;
-  const kept = await getRideFor(user);
-  return kept ? NextResponse.json(kept) : NextResponse.json({ error: 'No ride kept' }, { status: 404 });
+  try {
+    const kept = await getRideFor(user);
+    return kept ? NextResponse.json(kept) : NextResponse.json({ error: 'No ride kept' }, { status: 404 });
+  } catch (e) {
+    return serviceDown('ride', e);
+  }
 }
 
 // PUT { line?, progress }: the line only when it is new or changed
@@ -49,13 +53,21 @@ export async function PUT(req: Request) {
     if (l.choices == null || typeof l.choices !== 'object' || Array.isArray(l.choices)) return NextResponse.json({ error: 'Bad route' }, { status: 400 });
     line = { name: text(l.name, 120) || 'Ride', km: num(l.km, 0, 1e5) ?? 0, route: l.route, choices: l.choices };
   }
-  const ok = await saveRideFor(user, line, progress);
-  return ok ? NextResponse.json({ ok: true }) : NextResponse.json({ error: 'No ride kept' }, { status: 404 });
+  try {
+    const ok = await saveRideFor(user, line, progress);
+    return ok ? NextResponse.json({ ok: true }) : NextResponse.json({ error: 'No ride kept' }, { status: 404 });
+  } catch (e) {
+    return serviceDown('ride', e);
+  }
 }
 
 export async function DELETE() {
   const user = await rider();
   if (user instanceof NextResponse) return user;
-  await dropRideFor(user);
-  return NextResponse.json({ ok: true });
+  try {
+    await dropRideFor(user);
+    return NextResponse.json({ ok: true });
+  } catch (e) {
+    return serviceDown('ride', e);
+  }
 }

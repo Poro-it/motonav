@@ -1,0 +1,38 @@
+# Checks every push and pull request: types, unit tests, lint.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    env:
+      # the build telemetry and any real services stay out of CI
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # 24: eslint.config.mjs uses module.registerHooks
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit -p .
+      - name: Unit tests
+        run: npm test
+      - name: Lint
+        # The code base has ~160 lint errors from before ESLint was added
+        # (mostly no-explicit-any, <a> for internal pages, React Compiler
+        # hook rules). Reported, not failing, until they are cleaned up.
+        continue-on-error: true
+        run: npm run lint

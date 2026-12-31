@@ -93,3 +93,24 @@ export function scenicRoadNear(p: LonLat, maxKm: number, gravelOk: boolean): Lon
   }
   return best;
 }
+
+// Riding roads within maxKm of p, the best few of each 10 km square, with what each is worth in km of way round.
+export function ridingRoadsNear(p: LonLat, maxKm: number): { p: LonLat; worth: number }[] {
+  grid ??= load(/^good-roads-.*\.json$/);
+  scenic ??= load(/^scenic-roads-.*\.json$/);
+  const cx = Math.floor(p[0] / CELL);
+  const cy = Math.floor(p[1] / CELL);
+  const ry = Math.ceil(maxKm / 11) + 1;
+  const rx = Math.ceil(maxKm / (11 * Math.cos((p[1] * Math.PI) / 180))) + 1;
+  const out: { p: LonLat; worth: number }[] = [];
+  for (let x = cx - rx; x <= cx + rx; x++)
+    for (let y = cy - ry; y <= cy + ry; y++) {
+      const here = [
+        ...(grid.get(`${x},${y}`) ?? []).map((c) => ({ c, worth: 6 })),
+        ...(scenic.get(`${x},${y}`) ?? []).map((c) => ({ c, worth: (c[3] ?? 7) - 3 })),
+      ].filter(({ c }) => !c[2] && kmBetween(p, c) <= maxKm);
+      here.sort((a, b) => b.worth - a.worth);
+      out.push(...here.slice(0, 2).map(({ c, worth }) => ({ p: [c[0], c[1]] as LonLat, worth })));
+    }
+  return out;
+}

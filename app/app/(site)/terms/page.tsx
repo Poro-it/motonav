@@ -1,11 +1,13 @@
 import type { Metadata } from 'next';
-import { LEGAL_UPDATED } from '@/lib/site';
 import { SiteFooter, SiteNav } from '../Chrome';
+import { LEGAL_UPDATED, shareCard } from '../facts';
 
+const DESCRIPTION = 'The terms for using MotoNav: accounts, price, your responsibility on the road, and what we answer for.';
 export const metadata: Metadata = {
   title: 'Terms',
-  description: 'The terms for using MotoNav: accounts, price, your responsibility on the road, and what we answer for.',
+  description: DESCRIPTION,
   alternates: { canonical: '/terms' },
+  ...shareCard('/terms', 'Terms of MotoNav', DESCRIPTION),
 };
 
 export default function Terms() {
@@ -39,7 +41,7 @@ export default function Terms() {
             <section>
               <h2>Price</h2>
               <p>
-                Finland, Estonia, Latvia and Lithuania are free to ride. A paid membership for more maps may come later; you are never charged for anything you have not chosen
+                Every country open to every rider is free to ride; the <a href="/#countries">front page</a> lists them. A paid membership for more maps may come later; you are never charged for anything you have not chosen
                 and paid for yourself.
               </p>
             </section>

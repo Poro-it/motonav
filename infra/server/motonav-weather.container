@@ -1,0 +1,38 @@
+# Our own Open-Meteo server: how much rain fell in the last seven days
+# (lib/weather.ts in the app). Reads open model data from Open-Meteo's
+# public store when asked and keeps a small cache. Only the app, on this
+# machine, can reach it.
+[Unit]
+Description=MotoNav weather (Open-Meteo, self-hosted)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+# Pinned to the exact image that was checked (built 2026-11-03), not whatever "latest" is on the day.
+# To move on: podman pull the new one, try it, then put its digest here.
+Image=ghcr.io/open-meteo/open-meteo@sha256:5f23284824917315514aa356acf4184961d9be19f72b3c74b119faccdacd527f
+ContainerName=motonav-weather
+Environment=REMOTE_DATA_DIRECTORY=https://openmeteo.s3.amazonaws.com/data/
+Environment=CACHE_SIZE=2GB
+# The firewall drops traffic forwarded from container networks, so the container
+# uses the host network and listens on the loopback address only.
+Network=host
+Exec=serve --env production --hostname 127.0.0.1 --port 8099
+Volume=motonav-weather-data:/app/data
+NoNewPrivileges=true
+DropCapability=ALL
+
+[Service]
+Restart=always
+RestartSec=10
+MemoryMax=1G
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target
+
+# Set up (once, on the server):
+#   sudo apt-get install -y podman
+#   sudo cp motonav-weather.container /etc/containers/systemd/
+#   sudo systemctl daemon-reload && sudo systemctl start motonav-weather
+#   echo "OPEN_METEO_URL=http://127.0.0.1:8099" | sudo tee -a /etc/motonav/app.env

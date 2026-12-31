@@ -5,7 +5,11 @@
 // rider leaves the route.
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import * as maplibregl from 'maplibre-gl';
-import { thirst } from '../lib/bike';
+import { planningRange, thirst } from '../lib/bike';
+import { IRON_MAX_GAP_KM } from '../lib/ironbutt';
+import { boxOf, eventsOnRoute, type RouteEvent } from '../lib/roadEventsOn';
+import { bendWords, findBends, gradeOf, limitAt, type Bend, type Grade } from '../lib/curves';
+import { createTurnMarks, nextLimit } from './app/turnMarks';
 import {
   measure,
   metres,
@@ -34,12 +38,16 @@ export type RideRoute = {
   exact?: boolean; // an imported track taken as drawn: never replaced by a road route
   pois?: Stop[];
   fuel?: { stops: (Stop & { sinceLastKm?: number })[]; warning?: string | null; planKm?: number };
+  ironbutt?: unknown; // set on an Iron Butt ride's plan
+  events?: RouteEvent[]; // road works, closures, accidents and hazards reported on the route (on trial)
+  limits?: [number, number, number][]; // signed speed limits, as [from km, to km, km/h]
 };
 
 export type RideView = {
   phase: 'riding' | 'rerouting' | 'arrived';
   // stage: 0 far, 1 early warning, 2 get ready, 3 turn now
-  turn: { title: string; road: string; distM: number; sign: number; exit?: number; stage: number } | null;
+  // then: the turn after it, when it comes so soon after this one that it must be known now
+  turn: { title: string; road: string; distM: number; sign: number; exit?: number; stage: number; then: { sign: number; exit?: number; m: number } | null } | null;
   remainingKm: number;
   arriveAt: string; // clock time, "14:35"
   speedKmh: number;
@@ -51,6 +59,9 @@ export type RideView = {
   offRoute: boolean;
   note: string;
   said: string; // last spoken line
+  limit: number | null; // the signed speed limit here, km/h
+  // the next bends, when curve notes are on: `m` is how far ahead it starts
+  bends: { key: string; dir: 'left' | 'right'; grade: Grade; shape: Bend['shape']; m: number }[];
 };
 
 // The three ride views the view button cycles through. `zoom` is added to the
@@ -63,6 +74,25 @@ const CAMERAS: Record<Camera, { pitch: number; zoom: number; top: number }> = {
   rider: { pitch: 80, zoom: 5.5, top: 0.45 }, // street level: about 20-30 m behind the bike, 3-5 m up, so the camera stays in the street
 };
 const CAMERA_ORDER: Camera[] = ['normal', 'rider', 'flat'];
+const THEN_M = 300; // a turn this close after the next one is shown with it: "then ↰ 88 m"
+// The turn after step n, when it is at most THEN_M after it.
+function thenStep(steps: Step[], along: number[], n: number): { sign: number; exit?: number; m: number } | null {
+  const at = (i: number) => along[Math.min(steps[i].at, along.length - 1)];
+  for (let i = n + 1; i < steps.length; i++) {
+    if (steps[i].sign === 0) continue;
+    const m = (at(i) - at(n)) * 1000;
+    return m <= THEN_M ? { sign: steps[i].sign, exit: steps[i].exit, m: Math.round(m / 10) * 10 } : null;
+  }
+  return null;
+}
+// The compass button: the map turns with the bike, or north stays up. Kept for the next ride.
+const storedNorthUp = () => {
+  try {
+    return localStorage.getItem('motonav.northUp') === '1';
+  } catch {
+    return false;
+  }
+};
 const storedCamera = (): Camera => {
   try {
     const v = localStorage.getItem('motonav.camera') as Camera | null;
@@ -76,6 +106,7 @@ type Cam = { pos: LonLat; dir: number; km?: number; line?: LonLat[] };
 
 const BUILDINGS = 'building-3d'; // the map style's 3D building layer
 const SIGHT_WIDTH = 5; // metres kept clear either side of the line from camera to bike
+const TURN_CLEAR_M = 40; // buildings this close to the next turn are left off, so its arrow is seen
 
 const SIM_KMH = 80;
 const SIM_SPEEDS = [1, 5, 20];
@@ -85,9 +116,13 @@ export function useRide(opts: {
   route: RideRoute | null;
   setRoute: (r: any) => void;
   simulated: boolean;
+  // every position the ride gets, for recording it: speed in m/s and height in m, null when unknown
+  // `at` is given by a test ride, whose clock runs as fast as it is played
+  onPoint?: (p: LonLat, speedMs: number | null, ele: number | null, accuracyM: number, at?: number) => void;
   kinds: string[]; // stop kinds switched on, as on the map
+  curves?: () => boolean; // curve notes on (on trial, admins)
   // weights, gravel and bike for a reroute
-  settings: () => { weights: unknown; gravel: boolean; rough?: boolean; bike: { rangeKm: number; reservePct: number; fastRangeKm?: number | null; cursor?: string; brands?: string[] } };
+  settings: () => { weights: unknown; gravel: boolean; rough?: boolean; shun?: unknown; bike: { rangeKm: number; reservePct: number; fastRangeKm?: number | null; cursor?: string; brands?: string[] } };
 }) {
   const o = useRef(opts);
   o.current = opts;
@@ -100,20 +135,34 @@ export function useRide(opts: {
   // When the rider paused the ride (ms), 0 when it is running.
   const [pausedAt, setPausedAt] = useState(0);
   const [camera, setCamera] = useState<Camera>(storedCamera);
+  const [northUp, setNorthUp] = useState(storedNorthUp);
+  const marks = useRef<ReturnType<typeof createTurnMarks> | null>(null);
 
   const st = useRef({
     active: false,
+    iron: false, // an Iron Butt ride: remembered from the start, since a rerouted line no longer says so
     sim: false, // a test ride played along the route, no GPS
     coords: [] as LonLat[],
     along: [0] as number[],
     steps: [] as Step[],
+    bends: [] as Bend[], // the bends of the line, for curve notes
+    toldBends: new Set<number>(), // bends already called, by where they start (m)
     fromKm: 0,
     said: new Map<number, number>(), // step number -> prompt stage already spoken
     told: new Set<string>(), // fuel and camera prompts already spoken
+    toldEvents: new Set<string>(), // road reports already spoken; kept through reroutes, so nothing is said twice
+    events: null as RouteEvent[] | null, // the road reports as last asked for during this ride
+    eventsFor: null as unknown, // the route line those belong to
+    eventsAt: 0,
     lastFuel: -1, // alongKm of a fuel stop that cannot be skipped
     offCount: 0,
     offSince: 0,
     lastReroute: 0,
+    gapM: 0, // how far from the rider the last new route began: over the tolerance means ground the map has no road for
+    besideSaid: false, // 'no road here' is spoken once, not after every new route
+    moveDir: null as number | null, // the way the rider last moved, kept between fixes
+    uturnSaid: 0, // when 'make a U-turn' was last spoken
+    turnFrom: null as LonLat | null, // where the heading was last worked out: at walking pace one fix is too short a step
     noNet: 0, // reroutes in a row that got no answer: riding without a connection
     rerouting: false,
     usedKm: 0, // ridden on this tank
@@ -133,7 +182,10 @@ export function useRide(opts: {
     zoomTo: 16,
     zoomBias: 0, // the rider's own zoom, on top of the automatic one
     barH: 0, // height of the panel at the bottom of the ride screen, which covers the map
+    barW: 0, // on a phone held sideways the panel is a column on the left instead: its width
     camera: 'normal' as Camera,
+    northUp: false,
+    needle: null as HTMLElement | null, // the compass button's needle, turned at every frame
     cursor: 'adventure' as string, // from the bike profile: a model name, or 'arrow'
     lens: { ...CAMERAS.normal }, // where the view is now, gliding to the chosen camera
     lastBearing: 0,
@@ -149,14 +201,31 @@ export function useRide(opts: {
   const bike = useRef<ReturnType<typeof import('../lib/bikeLayer').createBikeLayer> | null>(null);
   // Street level: buildings standing between the camera and the bike are
   // taken off the map, so a corner never fills the screen with a wall.
-  const sight = useRef<{ base: unknown; at: LonLat | null; dir: number }>({ base: undefined, at: null, dir: 0 });
+  // The next turn too: with the 3D ground on, lines are painted onto the ground, so buildings in
+  // front of a junction would hide the turn arrow drawn there (turnMarks.ts).
+  const sight = useRef<{ base: unknown; at: LonLat | null; dir: number; open: unknown; turn: LonLat | null }>({ base: undefined, at: null, dir: 0, open: null, turn: null });
+  const setBuildings = (m: maplibregl.Map) => {
+    const c = sight.current;
+    const parts = [c.base, c.at ? c.open : null, c.turn ? ['>', ['distance', { type: 'Point', coordinates: c.turn }], TURN_CLEAR_M] : null].filter(Boolean);
+    m.setFilter(BUILDINGS, (parts.length > 1 ? ['all', ...parts] : (parts[0] ?? null)) as maplibregl.FilterSpecification | null);
+  };
+  const clearTurn = (m: maplibregl.Map, at: LonLat | null) => {
+    const c = sight.current;
+    if (!m.getLayer(BUILDINGS)) return;
+    if (c.base === undefined) c.base = m.getFilter(BUILDINGS) ?? null;
+    if (c.turn?.[0] === at?.[0] && c.turn?.[1] === at?.[1]) return;
+    c.turn = at;
+    setBuildings(m);
+  };
   const clearSight = (m: maplibregl.Map, pos: LonLat | null, dir = 0) => {
     const c = sight.current;
     if (!m.getLayer(BUILDINGS)) return;
     if (c.base === undefined) c.base = m.getFilter(BUILDINGS) ?? null;
     if (!pos) {
-      if (c.at) m.setFilter(BUILDINGS, c.base as maplibregl.FilterSpecification | null);
-      c.at = null;
+      if (c.at) {
+        c.at = null;
+        setBuildings(m);
+      }
       return;
     }
     // Re-filtering rebuilds the building tiles: only after a real move or turn.
@@ -171,8 +240,8 @@ export function useRide(opts: {
       pos[1] + (Math.cos((dir * Math.PI) / 180) * d) / 110540,
     ];
     const line = { type: 'LineString', coordinates: [step(-back), step(6)] };
-    const open = ['>', ['distance', line], SIGHT_WIDTH] as unknown as maplibregl.FilterSpecification;
-    m.setFilter(BUILDINGS, (c.base ? ['all', c.base, open] : open) as maplibregl.FilterSpecification);
+    c.open = ['>', ['distance', line], SIGHT_WIDTH];
+    setBuildings(m);
   };
   const watch = useRef<number | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -228,6 +297,8 @@ export function useRide(opts: {
     s.coords = r.coords;
     s.along = measure(r.coords);
     s.steps = r.steps ?? [];
+    s.bends = findBends(r.coords, s.along, s.steps);
+    s.toldBends = new Set();
     s.fromKm = 0;
     s.simKm = 0;
     s.said = new Map();
@@ -250,7 +321,7 @@ export function useRide(opts: {
     const s = st.current;
     s.rerouting = true;
     s.lastReroute = Date.now();
-    if (!s.noNet) say('Recalculating', true);
+    if (!s.noNet && s.gapM <= 45 && Date.now() - s.uturnSaid > 90000) say('Recalculating', true);
     try {
       const base = rejoinKm(s.coords, s.along, p, s.fromKm);
       const set = o.current.settings();
@@ -266,7 +337,9 @@ export function useRide(opts: {
           weights: set.weights,
           gravel: set.gravel,
           rough: set.rough === true,
-          bike: { ...set.bike, usedKm: s.usedKm },
+          ...(set.shun ? { shun: set.shun } : {}),
+          // an Iron Butt ride keeps its rule through every reroute: a fuel receipt at most 540 km apart, any chain
+          bike: { ...set.bike, usedKm: s.usedKm, ...(s.iron ? { maxGapKm: IRON_MAX_GAP_KM, brands: [] } : {}) },
           ...(heading != null ? { heading } : {}),
         }),
       });
@@ -275,6 +348,7 @@ export function useRide(opts: {
       s.noNet = 0;
       if (res.ok && Array.isArray(data.coords)) {
         s.note = '';
+        s.gapM = metres(p, data.coords[0]);
         o.current.setRoute(data);
       } else {
         s.note = 'No way back to the route found yet';
@@ -315,6 +389,13 @@ export function useRide(opts: {
         if (speedMs == null) speedMs = Math.min(90, d / dt);
         if (heading == null && d > 4) heading = bearing(s.lastFix, p);
       }
+      // Slower than that (on foot, pushing the bike): the heading comes from the last 8 m moved.
+      s.turnFrom ??= s.lastFix;
+      if (metres(s.turnFrom, p) > 8) {
+        if (heading == null) heading = bearing(s.turnFrom, p);
+        s.turnFrom = p;
+      }
+      if (heading != null) s.moveDir = heading;
       // Tank used: a kilometre at 140 counts for more than one at 90.
       const b = o.current.settings().bike;
       if (d < 1000) s.usedKm += (d / 1000) * thirst(b.rangeKm, b.fastRangeKm, s.sim ? 0 : (speedMs ?? 0) * 3.6);
@@ -324,8 +405,12 @@ export function useRide(opts: {
     s.fixEvery = s.lastFixAt ? Math.min(2000, Math.max(250, now - s.lastFixAt)) : 1000;
     s.lastFix = p;
     s.lastFixAt = now;
-    // the bottom panel grows and shrinks with its lines: measured at every position
-    s.barH = (document.querySelector('.ridebar') as HTMLElement | null)?.offsetHeight ?? 0;
+    // the bottom panel grows and shrinks with its lines: measured at every position. On a phone
+    // held sideways it is a column on the left (globals.css), so it covers the map's left side.
+    const bar = document.querySelector('.ridebar') as HTMLElement | null;
+    const side = matchMedia('(orientation: landscape) and (max-height: 540px)').matches;
+    s.barH = side ? 0 : (bar?.offsetHeight ?? 0);
+    s.barW = side ? (bar?.getBoundingClientRect().right ?? 0) : 0;
 
     // On the route means near the part just ahead; a rider who cut a corner
     // is picked up again where they come back onto the line.
@@ -341,10 +426,20 @@ export function useRide(opts: {
       s.fromKm = hit!.alongKm;
       s.offCount = 0;
       s.offSince = 0;
+      s.gapM = 0;
+      s.besideSaid = false;
       s.note = '';
       s.noNet = 0;
       s.told.delete('nonet');
       s.told.delete('offtrack');
+      // On the line but moving slowly back along it.
+      if (speedMs > 0.5 && speedMs < 4 && s.moveDir != null && Math.abs(((s.moveDir - hit!.bearing + 540) % 360) - 180) > 120) {
+        s.note = 'You are going against the route. Turn around.';
+        if (now - s.uturnSaid > 45000) {
+          s.uturnSaid = now;
+          say('Make a U-turn. You are going against the route.', true);
+        }
+      }
     } else {
       s.offCount++;
       if (!s.offSince) s.offSince = now;
@@ -352,22 +447,41 @@ export function useRide(opts: {
       // is pointed back to the line instead.
       const exact = route.exact === true;
       const away = s.offCount >= 3 && now - s.offSince > 4000;
+      // The last new route began well away from the rider and they are still
+      // about that far from it: they are on ground the map has no road for (a
+      // yard, a path, a car park). Asking again every 12 s gives the same
+      // route: show the way to it instead, and ask once a minute.
+      const near = s.gapM > tol ? snap(s.coords, s.along, p, s.fromKm, s.along[s.along.length - 1]) : null;
+      const beside = !exact && !!near && near.offM <= s.gapM + 40;
+      // Slowly back along the route (on foot, pushing the bike, creeping the
+      // wrong way down a one-way street): a new route would only start the
+      // same way again, so the rider is told to turn round instead.
+      const behind = speedMs < 4 && s.moveDir != null ? snap(s.coords, s.along, p, Math.max(0, s.fromKm - 1), s.fromKm + 0.05) : null;
+      const against = !exact && !!behind && behind.offM <= 150 && Math.abs(((s.moveDir! - behind.bearing + 540) % 360) - 180) > 120;
+      if (against) {
+        s.note = 'You are going against the route. Turn around.';
+        if (now - s.uturnSaid > 45000) {
+          s.uturnSaid = now;
+          say('Make a U-turn. You are going against the route.', true);
+        }
+      }
       // Without a connection a new route cannot be had: ask again once a
       // minute, quietly, and meanwhile point the way back to the route.
       if (!exact && away && !s.rerouting) {
         if (navigator.onLine === false) s.noNet ||= 1;
-        else if (now - s.lastReroute > (s.noNet ? 60000 : 12000)) void reroute(p, speedMs > 2 ? heading : null);
+        else if (now - s.lastReroute > (s.noNet || beside || against ? 60000 : 12000)) void reroute(p, speedMs > 2 ? heading : null);
       }
-      if (s.noNet || (exact && away)) {
+      if (!against && (s.noNet || beside || (exact && away))) {
         const back = snap(s.coords, s.along, p, s.fromKm, s.along[s.along.length - 1]);
         if (back) {
           const rel = ((bearing(p, back.point) - (heading ?? s.lastBearing) + 540) % 360) - 180;
           const side = Math.abs(rel) < 30 ? 'ahead' : Math.abs(rel) > 150 ? 'behind you' : rel > 0 ? 'to your right' : 'to your left';
-          s.note = exact ? `The track is ${shownDistance(back.offM)} ${side}.` : `No connection. The route is ${shownDistance(back.offM)} ${side}.`;
-          const key = exact ? 'offtrack' : 'nonet';
-          if (!s.told.has(key)) {
+          s.note = exact ? `The track is ${shownDistance(back.offM)} ${side}.` : s.noNet ? `No connection. The route is ${shownDistance(back.offM)} ${side}.` : `No road here on the map. The route is ${shownDistance(back.offM)} ${side}.`;
+          const key = exact ? 'offtrack' : s.noNet ? 'nonet' : 'beside';
+          if (!s.told.has(key) && !(key === 'beside' && s.besideSaid)) {
             s.told.add(key);
-            say(exact ? 'Off the track. Follow the map back to it.' : 'No connection. Follow the map back to the route.', true);
+            if (key === 'beside') s.besideSaid = true;
+            say(exact ? 'Off the track. Follow the map back to it.' : s.noNet ? 'No connection. Follow the map back to the route.' : 'No road here on the map. Follow the map to the route.', true);
           }
         }
       }
@@ -397,6 +511,44 @@ export function useRide(opts: {
       }
     }
 
+    // --- speed limit and curve notes ---
+    const limit = on ? limitAt(route.limits, s.fromKm) : null;
+    // the next turn and the next limit sign, drawn on the map (redrawn only when they change)
+    const mm = o.current.map.current;
+    if (mm) {
+      marks.current ??= createTurnMarks();
+      marks.current.show(mm, s.coords, s.along, on && nx ? { n: nx.n, at: nx.step.at, sign: nx.step.sign, exit: nx.step.exit } : null, on ? nextLimit(route.limits, s.fromKm, limit) : null);
+      clearTurn(mm, on && nx && nx.step.sign !== 4 ? s.coords[Math.min(nx.step.at, s.coords.length - 1)] : null);
+    }
+    const bends: RideView['bends'] = [];
+    if (on && o.current.curves?.()) {
+      const kmh = s.sim ? SIM_KMH : speedMs * 3.6;
+      // a call comes about seven seconds before the bend, earlier at speed
+      const lead = Math.min(350, Math.max(120, (kmh / 3.6) * 7));
+      // the turn prompts speak for junctions: a bend right by one is left to them
+      const turnNear = (km: number) => !!nx && nx.step.sign !== 0 && Math.abs(s.fromKm + nx.distM / 1000 - km) < 0.15;
+      // only bends still ahead: the one the rider is in has been called already
+      const ahead = s.bends.filter((b) => b.fromKm > s.fromKm + 0.005 && b.fromKm - s.fromKm <= 1.2);
+      const graded = ahead
+        .map((b) => ({ b, g: gradeOf(b, limitAt(route.limits, b.apexKm), kmh) }))
+        .filter((x): x is { b: Bend; g: Grade } => !!x.g && !turnNear(x.b.apexKm));
+      graded.slice(0, 3).forEach(({ b, g }) => bends.push({ key: `${Math.round(b.fromKm * 1000)}`, dir: b.dir, grade: g, shape: b.shape, m: Math.max(0, (b.fromKm - s.fromKm) * 1000) }));
+      // spoken only at riding speed: in a queue or a town crawl it is noise
+      if (kmh >= 30 || s.sim) {
+        graded.forEach(({ b, g }, n) => {
+          const id = Math.round(b.fromKm * 1000);
+          const m = (b.fromKm - s.fromKm) * 1000;
+          if (s.toldBends.has(id) || m > lead || m < 40) return;
+          s.toldBends.add(id);
+          // a bend straight after this one is called with it, the way a co-driver does
+          const next = graded[n + 1];
+          const into = next && next.b.fromKm - b.toKm <= 0.06 ? next : null;
+          if (into) s.toldBends.add(Math.round(into.b.fromKm * 1000));
+          say(`${bendWords(g, b)}${into ? `, into ${bendWords(into.g, into.b).toLowerCase()}` : ''}`);
+        });
+      }
+    }
+
     // --- fuel stops and cameras ---
     let fuel: RideView['fuel'] = null;
     if (on) {
@@ -421,6 +573,42 @@ export function useRide(opts: {
           say(`Fuel stop in ${spokenDistance(km * 1000)}${name}`);
         }
       });
+      // --- road reports: spoken once each, a little before the place ---
+      if (route.events) {
+        // a rerouted line brings its own list; between reroutes the list is asked for again every two minutes,
+        // so an accident reported after the start is still announced
+        if (s.eventsFor !== route.coords) {
+          s.eventsFor = route.coords;
+          s.events = route.events;
+          s.eventsAt = Date.now();
+        } else if (Date.now() - s.eventsAt > 120000) {
+          s.eventsAt = Date.now();
+          const line = route.coords;
+          // the next 200 km are enough: what lies further is asked for when it comes nearer
+          const ahead = line.filter((_, n) => s.along[n] >= s.fromKm - 1 && s.along[n] <= s.fromKm + 200);
+          if (ahead.length > 1) {
+            const b = boxOf(ahead);
+            fetch(`/api/roadevents?bbox=${b.map((v) => v.toFixed(3)).join(',')}`)
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => {
+                if (!d || s.eventsFor !== line) return;
+                const fresh = eventsOnRoute(line, d.events ?? []);
+                // beyond the stretch that was asked about, the earlier list still holds
+                s.events = [...fresh, ...(s.events ?? []).filter((e) => e.alongKm > s.fromKm + 200)];
+              })
+              .catch(() => {});
+          }
+        }
+        for (const e of s.events ?? []) {
+          const km = e.alongKm - s.fromKm;
+          // a queue is announced from far off: on a road with no speed limit its tail comes up fast
+          const reach = e.kind === 'jam' ? 4 : e.kind === 'works' ? 0.6 : 1.5;
+          if (km > 0.05 && km <= reach && !s.toldEvents.has(e.id)) {
+            s.toldEvents.add(e.id);
+            say(e.kind === 'jam' ? `Queue ahead in ${spokenDistance(Math.max(100, km * 1000))}. Slow down` : e.kind === 'closed' ? 'Road closed ahead' : e.kind === 'accident' ? 'Accident ahead' : e.kind === 'hazard' ? 'Hazard on the road ahead' : 'Road works ahead');
+          }
+        }
+      }
       if (o.current.kinds.includes('camera')) {
         (route.pois ?? []).forEach((c, n) => {
           if (c.kind !== 'camera') return;
@@ -451,7 +639,7 @@ export function useRide(opts: {
     setView({
       phase: s.rerouting ? 'rerouting' : 'riding',
       turn: nx
-        ? { title: stepTitle(nx.step), road: stepRoad(nx.step), distM: nx.distM, sign: nx.step.sign, exit: nx.step.exit, stage: promptStage(nx.distM, speedMs) }
+        ? { title: stepTitle(nx.step), road: stepRoad(nx.step), distM: nx.distM, sign: nx.step.sign, exit: nx.step.exit, stage: promptStage(nx.distM, speedMs), then: thenStep(s.steps, s.along, nx.n) }
         : null,
       remainingKm,
       arriveAt: `${String(arrive.getHours()).padStart(2, '0')}:${String(arrive.getMinutes()).padStart(2, '0')}`,
@@ -462,6 +650,8 @@ export function useRide(opts: {
       offRoute: !on,
       note: s.note,
       said: s.lastSaid,
+      limit,
+      bends,
     });
 
     // The frame loop glides the map and the rider's arrow to this spot.
@@ -502,7 +692,7 @@ export function useRide(opts: {
     const first = !s.camNow;
     s.camNow = now;
     // for the automated ride tests: where the cursor is drawn
-    if (process.env.NODE_ENV !== 'production') (window as unknown as { __motonavCursor?: LonLat }).__motonavCursor = now.pos;
+    if (process.env.NODE_ENV !== 'production') Object.assign(window, { __motonavCursor: now.pos, __motonavMap: m });
     if (!marker.current) {
       const el = document.createElement('div');
       el.className = 'puck';
@@ -527,7 +717,12 @@ export function useRide(opts: {
     } else bike.current?.hide();
     mk.getElement().style.visibility = model ? 'hidden' : '';
     clearSight(m, low ? now.pos : null, now.dir);
-    if (!s.following) return;
+    // the compass needle shows where north is on the screen
+    if (!s.needle?.isConnected) s.needle = document.querySelector('.ride-zoom .compass .needle');
+    if (!s.following) {
+      if (s.needle) s.needle.style.transform = `rotate(${-m.getBearing()}deg)`;
+      return;
+    }
     s.zoom = first ? s.zoomTo : s.zoom + (s.zoomTo - s.zoom) * 0.03;
     // a change of view swings over in about a second instead of snapping
     const want = CAMERAS[s.camera];
@@ -535,15 +730,19 @@ export function useRide(opts: {
     s.lens.pitch += (want.pitch - s.lens.pitch) * k;
     s.lens.zoom += (want.zoom - s.lens.zoom) * k;
     s.lens.top += (want.top - s.lens.top) * k;
+    // north up: not at street level, where the camera must look the way the bike goes
+    const up = s.northUp && s.camera !== 'rider';
+    if (s.needle) s.needle.style.transform = `rotate(${up ? 0 : -now.dir}deg)`;
     m.jumpTo({
       center: now.pos,
-      bearing: now.dir,
+      bearing: up ? 0 : now.dir,
       pitch: s.lens.pitch,
       zoom: Math.min(22, Math.max(8, s.zoom + s.zoomBias + s.lens.zoom)),
       // The rider sits in the lower part of the map that can be seen, the road
       // ahead above. The panel at the bottom covers the map, so it is left out:
       // otherwise the bike ends up beside or under it.
-      padding: { top: (m.getContainer().clientHeight - s.barH) * s.lens.top, bottom: s.barH, left: 0, right: 0 },
+      // with north up the road ahead can lie any way, so the rider sits in the middle
+      padding: { top: (m.getContainer().clientHeight - s.barH) * (up ? 0.5 : s.lens.top), bottom: s.barH, left: s.barW, right: 0 },
     });
   };
 
@@ -551,6 +750,7 @@ export function useRide(opts: {
   const finish = () => {
     const s = st.current;
     s.active = false;
+    marks.current?.clear(o.current.map.current);
     if (watch.current != null) navigator.geolocation.clearWatch(watch.current);
     watch.current = null;
     if (timer.current) clearInterval(timer.current);
@@ -572,15 +772,24 @@ export function useRide(opts: {
     setTestRide(sim);
     Object.assign(s, {
       active: true,
+      iron: !!route.ironbutt,
       sim,
       fromKm: from?.alongKm ?? 0,
       simKm: from?.alongKm ?? 0,
       said: new Map(),
       told: new Set(),
+      toldEvents: new Set(),
+      events: null,
+      eventsFor: null,
       lastFuel: -1,
       offCount: 0,
       offSince: 0,
       lastReroute: 0,
+      gapM: 0,
+      besideSaid: false,
+      moveDir: null,
+      uturnSaid: 0,
+      turnFrom: null,
       noNet: 0,
       rerouting: false,
       usedKm: from?.usedKm ?? 0,
@@ -593,6 +802,8 @@ export function useRide(opts: {
       camNow: null,
       zoomBias: 0,
       camera: storedCamera(),
+      northUp: storedNorthUp(),
+      needle: null,
       cursor: o.current.settings().bike.cursor ?? 'adventure',
       following: true,
       note: '',
@@ -615,6 +826,8 @@ export function useRide(opts: {
       offRoute: false,
       note: sim ? '' : 'Waiting for GPS…',
       said: '',
+      limit: null,
+      bends: [],
     });
     if (s.cursor !== 'arrow' && !bike.current)
       void import('../lib/bikeLayer').then((mod) => (bike.current = mod.createBikeLayer())).catch(() => {
@@ -626,6 +839,7 @@ export function useRide(opts: {
 
     if (sim) {
       let last = Date.now();
+      let clock = last; // the ride's own time: a test at 20× covers 20 seconds in one
       timer.current = setInterval(() => {
         const now = Date.now();
         if (s.paused) {
@@ -634,19 +848,24 @@ export function useRide(opts: {
         }
         const kmh = SIM_KMH * s.simSpeed;
         s.simKm += (kmh * (now - last)) / 3.6e6;
+        clock += (now - last) * s.simSpeed;
         last = now;
         const at = pointAt(s.coords, s.along, s.simKm);
+        o.current.onPoint?.(at.point, SIM_KMH / 3.6, null, 5, clock);
         onFix(at.point, kmh / 3.6, at.bearing, 5);
       }, 250);
     } else if (navigator.geolocation) {
       watch.current = navigator.geolocation.watchPosition(
-        (pos) =>
+        (pos) => {
+          const speed = pos.coords.speed != null && !Number.isNaN(pos.coords.speed) ? pos.coords.speed : null;
+          o.current.onPoint?.([pos.coords.longitude, pos.coords.latitude], speed, pos.coords.altitude ?? null, pos.coords.accuracy ?? 30);
           onFix(
             [pos.coords.longitude, pos.coords.latitude],
-            pos.coords.speed != null && !Number.isNaN(pos.coords.speed) ? pos.coords.speed : null,
+            speed,
             pos.coords.heading != null && !Number.isNaN(pos.coords.heading) ? pos.coords.heading : null,
             pos.coords.accuracy ?? 30,
-          ),
+          );
+        },
         () => {
           s.note = 'No GPS position. Check that location is allowed for this page.';
           setView((v) => v && { ...v, note: s.note });
@@ -688,7 +907,10 @@ export function useRide(opts: {
     marker.current?.remove();
     marker.current = null;
     bike.current?.hide();
-    if (o.current.map.current) clearSight(o.current.map.current, null);
+    if (o.current.map.current) {
+      clearSight(o.current.map.current, null);
+      clearTurn(o.current.map.current, null);
+    }
     try {
       speechSynthesis.cancel();
     } catch {
@@ -773,8 +995,9 @@ export function useRide(opts: {
     if (idx < 0) return;
     const cur = stops[idx];
     const bike = o.current.settings().bike;
-    const fullKm = bike.rangeKm;
-    const planKm = fullKm * (1 - bike.reservePct / 100);
+    // the same sum as the server's plan (lib/plan.ts): the fast-riding range on a fast route, and the plan's own limit
+    const fullKm = planningRange(bike.rangeKm, bike.fastRangeKm, route.hours > 0 ? route.km / route.hours : 0);
+    const planKm = route.fuel.planKm ?? Math.min(fullKm * (1 - bike.reservePct / 100), s.iron ? IRON_MAX_GAP_KM : Infinity);
     const total = s.along[s.along.length - 1];
     const stations = (route.pois ?? []).filter((x) => x.kind === 'fuel').sort((a, b) => a.alongKm - b.alongKm);
     // roadside stations first, a detour only when there is none
@@ -826,6 +1049,18 @@ export function useRide(opts: {
     else if (m) m.setZoom(m.getZoom() + dz);
   }, []);
 
+  // The compass button: north up, or the map turning with the bike.
+  const toggleNorthUp = useCallback(() => {
+    const s = st.current;
+    s.northUp = !s.northUp;
+    setNorthUp(s.northUp);
+    try {
+      localStorage.setItem('motonav.northUp', s.northUp ? '1' : '0');
+    } catch {
+      /* private mode: the choice lasts for this ride */
+    }
+  }, []);
+
   // The view button: normal -> rider -> flat. Kept for the next ride.
   const nextCamera = useCallback(() => {
     const s = st.current;
@@ -863,5 +1098,5 @@ export function useRide(opts: {
     setSimSpeed(s.simSpeed);
   }, []);
 
-  return { view, start, stop, progress, following, recenter, muted, toggleMute, simSpeed, nextSimSpeed, testRide, zoomBy, skipFuel, camera, nextCamera, say, pausedAt, pause, resume };
+  return { view, start, stop, progress, following, recenter, muted, toggleMute, simSpeed, nextSimSpeed, testRide, zoomBy, skipFuel, camera, nextCamera, northUp, toggleNorthUp, say, pausedAt, pause, resume };
 }

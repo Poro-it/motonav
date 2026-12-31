@@ -3,12 +3,14 @@
 import { timingSafeEqual } from 'node:crypto';
 import { q } from './db';
 import type { User } from './session';
+import { parseUA } from './sitestats';
 
 export type Feedback = { id: string; at: string; kind: 'bug' | 'feature'; text: string; from: string; page: string; browser: string; status: 'new' | 'doing' | 'done' | 'closed' };
 const STATUSES = ['new', 'doing', 'done', 'closed'];
 const PER_DAY = 20; // per rider: enough for an eager tester, not for a flood
 
-export async function sendFeedback(u: User, body: any, browser: string): Promise<{ ok: true } | { error: string; status: number }> {
+export async function sendFeedback(u: User, raw: unknown, browser: string): Promise<{ ok: true } | { error: string; status: number }> {
+  const body = (raw && typeof raw === 'object' ? raw : {}) as { kind?: unknown; text?: unknown; page?: unknown };
   const kind = body?.kind === 'feature' ? 'feature' : body?.kind === 'bug' ? 'bug' : null;
   const text = typeof body?.text === 'string' ? body.text.trim().slice(0, 4000) : '';
   if (!kind || text.length < 3) return { error: 'Write a few words first', status: 400 };
@@ -20,13 +22,14 @@ export async function sendFeedback(u: User, body: any, browser: string): Promise
     text,
     from,
     typeof body?.page === 'string' ? body.page.slice(0, 60) : '',
-    browser.slice(0, 200),
+    // only the kind of browser and system, never the whole User-Agent
+    (({ device, browser: b, os }) => `${b}, ${os}, ${device}`)(parseUA(browser)),
   ]);
   return { ok: true };
 }
 
 export async function listFeedback(all: boolean): Promise<Feedback[]> {
-  const r = await q<any>(
+  const r = await q<{ id: string; at: Date; kind: Feedback['kind']; text: string; from_email: string; page: string; browser: string; status: Feedback['status'] }>(
     `SELECT id, at, kind, text, from_email, page, browser, status FROM feedback ${all ? '' : `WHERE status IN ('new', 'doing')`} ORDER BY at DESC LIMIT 1000`,
   );
   return r.rows.map((x) => ({ id: x.id, at: x.at.toISOString(), kind: x.kind, text: x.text, from: x.from_email, page: x.page, browser: x.browser, status: x.status }));
